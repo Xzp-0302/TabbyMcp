@@ -1,0 +1,7 @@
+node_modules/
+.workbuddy/
+test-build/
+*.log
+*.token
+.env
+.DS_Store
