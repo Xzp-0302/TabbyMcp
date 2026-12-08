@@ -1,8 +1,10 @@
+import * as crypto from 'crypto'
 import * as fs from 'fs'
 import * as path from 'path'
 import { Injectable } from '@angular/core'
 import { LogService, Logger } from 'tabby-core'
-import { AuditEntry, Decision } from '../api'
+import { AuditEntry, AuditOutputRef, Decision } from '../api'
+import { BridgeError } from '../errors'
 import { ensureDirSecure, readJson, redactParams, sha256Hex, stableStringify, writeJsonAtomic } from '../utils'
 
 interface AuditState {
@@ -30,6 +32,10 @@ export class AuditService {
     maxBytes = 5 * 1024 * 1024
     private initialized = false
     private writeError: string | null = null
+    /** AES-256-GCM key for command-output blobs, stored 0600 next to the log. */
+    private outputKey: Buffer | null = null
+    /** Plaintext kept per record; larger output is truncated and flagged. */
+    static readonly OUTPUT_CAP = 1024 * 1024
 
     constructor (log: LogService) {
         this.logger = log.create('agentBridge.audit')
@@ -185,6 +191,7 @@ export class AuditService {
         result?: any
         durationMs?: number
         clientIp?: string
+        output?: AuditOutputRef
     }): AuditEntry {
         return this.append({ ts: Date.now(), ...data })
     }
@@ -199,6 +206,128 @@ export class AuditService {
             decision: 'allow',
             params: details,
         })
+    }
+
+    get outputDir (): string {
+        return path.join(this.dir, 'output')
+    }
+
+    private ensureOutputKey (): Buffer {
+        if (this.outputKey) {
+            return this.outputKey
+        }
+        const keyPath = path.join(this.dir, 'output.key')
+        try {
+            const existing = fs.readFileSync(keyPath)
+            if (existing.length === 32) {
+                this.outputKey = existing
+                return existing
+            }
+        } catch { }
+        const key = crypto.randomBytes(32)
+        ensureDirSecure(this.dir)
+        const tmp = `${keyPath}.tmp-${process.pid}-${crypto.randomBytes(3).toString('hex')}`
+        fs.writeFileSync(tmp, key, { mode: 0o600 })
+        try {
+            fs.chmodSync(tmp, 0o600)
+        } catch { }
+        fs.renameSync(tmp, keyPath)
+        this.outputKey = key
+        return key
+    }
+
+    /**
+     * Encrypt a command's output at rest. Only metadata (size, sha256, truncation)
+     * goes into the hash-chained record, keeping the JSONL compact while still
+     * binding the blob to the chain.
+     */
+    captureOutput (text: string, capBytes = AuditService.OUTPUT_CAP): AuditOutputRef | undefined {
+        if (!this.initialized || typeof text !== 'string') {
+            return undefined
+        }
+        try {
+            const raw = Buffer.from(text, 'utf8')
+            const truncated = raw.length > capBytes
+            const stored = truncated ? raw.subarray(0, capBytes) : raw
+            const sha256 = crypto.createHash('sha256').update(stored).digest('hex')
+            const iv = crypto.randomBytes(12)
+            const cipher = crypto.createCipheriv('aes-256-gcm', this.ensureOutputKey(), iv)
+            const encrypted = Buffer.concat([cipher.update(stored), cipher.final()])
+            const tag = cipher.getAuthTag()
+            const ref = `out-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}.enc`
+            ensureDirSecure(this.outputDir)
+            const file = path.join(this.outputDir, ref)
+            const tmp = `${file}.tmp`
+            fs.writeFileSync(tmp, Buffer.concat([Buffer.from('ABO1'), iv, tag, encrypted]), { mode: 0o600 })
+            try {
+                fs.chmodSync(tmp, 0o600)
+            } catch { }
+            fs.renameSync(tmp, file)
+            return { ref, bytes: raw.length, storedBytes: stored.length, sha256, truncated }
+        } catch (e: any) {
+            this.logger.warn('Unable to store audit output:', e?.message ?? e)
+            return undefined
+        }
+    }
+
+    /** Decrypt and integrity-check a stored output blob. */
+    readOutput (output: AuditOutputRef): { text: string, bytes: number, storedBytes: number, truncated: boolean, sha256: string } {
+        const file = path.join(this.outputDir, path.basename(output.ref))
+        let payload: Buffer
+        try {
+            payload = fs.readFileSync(file)
+        } catch {
+            throw new BridgeError('OUTPUT_MISSING', '指令输出文件不存在或已被归档删除')
+        }
+        if (payload.length < 32 || payload.subarray(0, 4).toString() !== 'ABO1') {
+            throw new BridgeError('OUTPUT_TAMPERED', '输出文件格式不正确，可能已被替换')
+        }
+        const iv = payload.subarray(4, 16)
+        const tag = payload.subarray(16, 32)
+        const encrypted = payload.subarray(32)
+        let plain: Buffer
+        try {
+            const decipher = crypto.createDecipheriv('aes-256-gcm', this.ensureOutputKey(), iv)
+            decipher.setAuthTag(tag)
+            plain = Buffer.concat([decipher.update(encrypted), decipher.final()])
+        } catch {
+            throw new BridgeError('OUTPUT_TAMPERED', '输出解密失败：密钥不匹配或内容被篡改')
+        }
+        const sha256 = crypto.createHash('sha256').update(plain).digest('hex')
+        if (sha256 !== output.sha256 || plain.length !== output.storedBytes) {
+            throw new BridgeError('OUTPUT_TAMPERED', '输出内容与审计记录中的哈希不一致')
+        }
+        return {
+            text: plain.toString('utf8'),
+            bytes: output.bytes,
+            storedBytes: plain.length,
+            truncated: output.truncated,
+            sha256,
+        }
+    }
+
+    /** Locate a record by sequence number without loading the whole log. */
+    findEntry (seq: number): AuditEntry | null {
+        for (const file of this.segmentFiles().reverse()) {
+            let lines: string[]
+            try {
+                lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)
+            } catch {
+                continue
+            }
+            for (let i = lines.length - 1; i >= 0; i--) {
+                try {
+                    const entry = JSON.parse(lines[i]) as AuditEntry
+                    if (entry.seq === seq) {
+                        return entry
+                    }
+                    if (entry.seq < seq) {
+                        return null
+                    }
+                } catch { }
+            }
+        }
+        return null
     }
 
     readRecent (limit = 200, filter?: { agentId?: string, serverId?: string, tool?: string, decision?: string }): AuditEntry[] {
@@ -296,11 +425,21 @@ export class AuditService {
         for (const file of this.segmentFiles()) {
             fs.copyFileSync(file, path.join(bundle, path.basename(file)))
         }
+        // Output blobs stay encrypted; the key is deliberately not exported.
+        if (fs.existsSync(this.outputDir)) {
+            const outCopy = path.join(bundle, 'output')
+            ensureDirSecure(outCopy)
+            for (const name of fs.readdirSync(this.outputDir)) {
+                if (name.endsWith('.enc')) {
+                    fs.copyFileSync(path.join(this.outputDir, name), path.join(outCopy, name))
+                }
+            }
+        }
         const report = {
             exportedAt: new Date().toISOString(),
             verification: this.verify(),
             head: this.state,
-            note: 'Each line is a JSON audit record. Verify the hash chain from the first record with prevHash = 64 zeros.',
+            note: 'Each line is a JSON audit record. Verify the hash chain from the first record with prevHash = 64 zeros. output/*.enc are AES-256-GCM blobs; the key is not included in this export.',
         }
         writeJsonAtomic(path.join(bundle, 'verification.json'), report)
         return bundle
@@ -314,6 +453,11 @@ export class AuditService {
         for (const file of this.segmentFiles()) {
             fs.renameSync(file, path.join(archive, path.basename(file)))
         }
+        try {
+            if (fs.existsSync(this.outputDir)) {
+                fs.renameSync(this.outputDir, path.join(archive, 'output'))
+            }
+        } catch { }
         try {
             fs.renameSync(this.statePath, path.join(archive, 'state.json'))
         } catch { }
@@ -331,7 +475,28 @@ export class AuditService {
         return archive
     }
 
-    status (): { dir: string, entries: number, segments: number, bytes: number, writeError: string | null } {
+    status (): {
+        dir: string
+        entries: number
+        segments: number
+        bytes: number
+        outputs: number
+        outputBytes: number
+        writeError: string | null
+    } {
+        let outputs = 0
+        let outputBytes = 0
+        try {
+            for (const name of fs.readdirSync(this.outputDir)) {
+                if (!name.endsWith('.enc')) {
+                    continue
+                }
+                outputs++
+                try {
+                    outputBytes += fs.statSync(path.join(this.outputDir, name)).size
+                } catch { }
+            }
+        } catch { }
         return {
             dir: this.dir,
             entries: this.state.totalEntries,
@@ -343,6 +508,8 @@ export class AuditService {
                     return sum
                 }
             }, 0),
+            outputs,
+            outputBytes,
             writeError: this.writeError,
         }
     }

@@ -6,38 +6,304 @@ import { AgentRecord, AuditEntry, DiscoveredAgent, DiscoveredServer, Grant } fro
 import { BridgeService, ServerTestResult } from '../services/bridge.service'
 import { formatBytes } from '../utils'
 
-const STATUS_TEMPLATE = [
-    'uptime',
-    'df -h',
-    'free -m',
-    'whoami',
-    'hostname',
-    'uname -a',
-    'systemctl is-active *',
-    'docker ps',
+export interface ExecTemplate {
+    id: string
+    name: string
+    group: string
+    desc: string
+    /** Extra warning shown before applying (e.g. write-capable presets). */
+    risk?: string
+    commands: string[]
+}
+
+/**
+ * Curated allowlist presets. Every pattern is a single simple command: no
+ * pipes, redirection or substitution, because allowlist mode validates each
+ * shell segment and rejects those operators.
+ */
+export const EXEC_TEMPLATES: ExecTemplate[] = [
+    {
+        id: 'status',
+        name: '基础状态',
+        group: '基础',
+        desc: '主机、负载、内存、磁盘',
+        commands: [
+            'uptime',
+            'whoami',
+            'hostname',
+            'uname -a',
+            'date',
+            'df -h',
+            'df -i',
+            'free -m',
+            'nproc',
+        ],
+    },
+    {
+        id: 'readonly',
+        name: '只读运维',
+        group: '基础',
+        desc: '查看系统与目录，不改动任何内容',
+        commands: [
+            'id',
+            'pwd',
+            'ls',
+            'ls -la *',
+            'ls -lah *',
+            'cat /etc/os-release',
+            'cat /etc/hostname',
+            'cat /proc/loadavg',
+            'stat *',
+            'file *',
+            'wc -l *',
+            'du -sh *',
+            'env',
+            'printenv',
+        ],
+    },
+    {
+        id: 'process',
+        name: '进程与资源',
+        group: '基础',
+        desc: '进程列表、资源占用、端口持有者',
+        commands: [
+            'ps aux',
+            'ps -ef',
+            'top -b -n 1',
+            'pgrep -a *',
+            'pidof *',
+            'lsof -p *',
+        ],
+    },
+    {
+        id: 'logs',
+        name: '日志排查',
+        group: '诊断',
+        desc: '系统日志、内核日志、应用日志尾部',
+        commands: [
+            'journalctl -n 200',
+            'journalctl -n 200 --no-pager',
+            'journalctl -u * -n 200 --no-pager',
+            'journalctl --since *',
+            'dmesg -T',
+            'tail -n 200 *',
+            'tail -n 500 *',
+            'cat /var/log/syslog',
+            'cat /var/log/messages',
+        ],
+    },
+    {
+        id: 'systemd',
+        name: 'systemd 服务',
+        group: '运维',
+        desc: '查看与控制服务（含重启、停止）',
+        risk: '包含 start/stop/restart，会改变服务状态',
+        commands: [
+            'systemctl status *',
+            'systemctl is-active *',
+            'systemctl is-enabled *',
+            'systemctl list-units *',
+            'systemctl list-unit-files *',
+            'systemctl start *',
+            'systemctl stop *',
+            'systemctl restart *',
+            'systemctl reload *',
+            'systemctl daemon-reload',
+        ],
+    },
+    {
+        id: 'network',
+        name: '网络诊断',
+        group: '诊断',
+        desc: '监听端口、路由、连通性、DNS',
+        commands: [
+            'ss -tunlp',
+            'ss -s',
+            'netstat -tunlp',
+            'ip addr',
+            'ip route',
+            'ip link',
+            'ping -c 4 *',
+            'curl -I *',
+            'curl -sS -m 10 *',
+            'dig *',
+            'nslookup *',
+            'traceroute -m 15 *',
+        ],
+    },
+    {
+        id: 'security',
+        name: '安全审计',
+        group: '诊断',
+        desc: '登录记录、防火墙、SELinux 状态',
+        commands: [
+            'last -n 20',
+            'who',
+            'w',
+            'ufw status',
+            'ufw status verbose',
+            'iptables -L -n',
+            'firewall-cmd --list-all',
+            'getenforce',
+        ],
+    },
+    {
+        id: 'docker',
+        name: 'Docker 容器',
+        group: '容器',
+        desc: '列表、日志、巡检、资源占用',
+        commands: [
+            'docker ps',
+            'docker ps -a',
+            'docker ps --format *',
+            'docker images',
+            'docker logs --tail 200 *',
+            'docker logs --tail 1000 *',
+            'docker inspect *',
+            'docker stats --no-stream',
+            'docker version',
+            'docker info',
+            'docker port *',
+            'docker top *',
+            'docker system df',
+            'docker volume ls',
+            'docker network ls',
+            'docker compose ps',
+            'docker compose ps -a',
+        ],
+    },
+    {
+        id: 'compose',
+        name: 'Docker Compose',
+        group: '容器',
+        desc: '编排状态、日志、配置与启停',
+        risk: '包含 up/down/restart，会改变容器状态',
+        commands: [
+            'docker compose ps',
+            'docker compose ps -a',
+            'docker compose logs --tail 200 *',
+            'docker compose logs --tail 1000 *',
+            'docker compose config',
+            'docker compose images',
+            'docker compose top',
+            'docker compose up -d',
+            'docker compose up -d *',
+            'docker compose restart *',
+            'docker compose stop *',
+            'docker compose pull',
+            'docker compose pull *',
+        ],
+    },
+    {
+        id: 'k8s-read',
+        name: 'Kubernetes 只读',
+        group: '容器',
+        desc: '查询资源、日志、事件、滚动状态',
+        commands: [
+            'kubectl get *',
+            'kubectl describe *',
+            'kubectl logs *',
+            'kubectl logs --tail=200 *',
+            'kubectl logs --tail=1000 *',
+            'kubectl top *',
+            'kubectl version',
+            'kubectl cluster-info',
+            'kubectl config view',
+            'kubectl config current-context',
+            'kubectl api-resources',
+            'kubectl explain *',
+            'kubectl rollout status *',
+            'kubectl rollout history *',
+        ],
+    },
+    {
+        id: 'k8s-write',
+        name: 'Kubernetes 变更',
+        group: '容器',
+        desc: '发布、伸缩、重启、回滚',
+        risk: '会修改集群资源，请仅在确有需要时授予',
+        commands: [
+            'kubectl apply -f *',
+            'kubectl set image *',
+            'kubectl scale *',
+            'kubectl rollout restart *',
+            'kubectl rollout undo *',
+            'kubectl delete pod *',
+            'kubectl annotate *',
+            'kubectl label *',
+        ],
+    },
+    {
+        id: 'git',
+        name: 'Git 部署',
+        group: '运维',
+        desc: '查看仓库状态与拉取代码',
+        risk: '包含 pull/fetch，会改动工作目录',
+        commands: [
+            'git -C * status',
+            'git -C * log --oneline -n 20',
+            'git -C * rev-parse HEAD',
+            'git -C * branch --show-current',
+            'git -C * fetch',
+            'git -C * pull',
+        ],
+    },
+    {
+        id: 'runtime',
+        name: '运行时版本',
+        group: '运维',
+        desc: 'Node、Python、Java、Go、PHP 版本',
+        commands: [
+            'node -v',
+            'npm -v',
+            'npm run *',
+            'python3 --version',
+            'pip3 --version',
+            'java -version',
+            'go version',
+            'php -v',
+            'ruby -v',
+            'docker --version',
+        ],
+    },
+    {
+        id: 'db',
+        name: '数据库只读',
+        group: '运维',
+        desc: 'Redis/MySQL/PostgreSQL 健康检查',
+        commands: [
+            'redis-cli ping',
+            'redis-cli info',
+            'redis-cli info *',
+            'redis-cli dbsize',
+            'pg_isready',
+            'psql -l',
+            'mysqladmin status',
+            'mysqladmin ping',
+        ],
+    },
+    {
+        id: 'web',
+        name: 'Web 服务',
+        group: '运维',
+        desc: 'Nginx/Apache/PM2 状态与重载',
+        risk: '包含 reload/restart，会重载服务',
+        commands: [
+            'nginx -t',
+            'nginx -v',
+            'systemctl status nginx',
+            'systemctl reload nginx',
+            'apachectl configtest',
+            'pm2 list',
+            'pm2 status',
+            'pm2 logs --nostream *',
+            'pm2 restart *',
+        ],
+    },
 ]
 
 const USER_SUGGESTIONS = ['root', 'ubuntu', 'deploy', 'admin', 'ec2-user', 'centos', 'opc', 'git']
 const ROOT_PRESETS = ['/srv/app', '/var/www', '/home', '/opt', '/tmp']
-
-const READ_ONLY_TEMPLATE = [
-    'uptime',
-    'df -h',
-    'df -i',
-    'free -m',
-    'whoami',
-    'id',
-    'uname -a',
-    'hostname',
-    'cat /etc/os-release',
-    'ls *',
-    'ls -la *',
-    'pwd',
-    'ps aux',
-    'systemctl status *',
-    'systemctl is-active *',
-    'journalctl -n * -u *',
-]
 
 /**
  * Independent management surface for the bridge, registered as a Tabby settings
@@ -297,13 +563,39 @@ const READ_ONLY_TEMPLATE = [
                                     <option value="any">任意命令（高风险）</option>
                                 </select>
                             </div>
-                            <div class="ab-form-row" *ngIf="edit.execMode === 'allowlist'">
-                                <label title="把常用只读命令填入允许列表，可继续手工增减">模板</label>
-                                <select class="form-select form-select-sm" (change)="applyExecPreset($event)" title="把常用只读命令填入允许列表，可继续手工增减">
-                                    <option value="">选择预置规则…</option>
-                                    <option value="readonly">只读运维（16 条）</option>
-                                    <option value="status">仅状态检查（8 条）</option>
-                                </select>
+                            <div class="ab-form-row ab-tpl-row" *ngIf="edit.execMode === 'allowlist'">
+                                <label title="可多选；套用后把所选模板的命令合并进允许列表，不会删除已有规则">模板</label>
+                                <div class="ab-tpl">
+                                    <button class="btn btn-sm btn-secondary" (click)="templatePanelOpen = !templatePanelOpen" title="可多选，套用后合并到允许列表">
+                                        <i class="fas fa-layer-group"></i> 选择模板
+                                        <span class="ab-muted" *ngIf="selectedTemplates.length">已选 {{ selectedTemplates.length }}</span>
+                                        <i class="fas" [ngClass]="templatePanelOpen ? 'fa-chevron-up' : 'fa-chevron-down'"></i>
+                                    </button>
+                                    <div class="ab-tpl-panel" *ngIf="templatePanelOpen">
+                                        <div class="ab-tpl-head">
+                                            <span class="ab-muted ab-small">可多选，套用后合并进允许列表（不覆盖已有规则）</span>
+                                            <div class="ab-row">
+                                                <button class="btn btn-sm btn-link p-0" (click)="selectAllTemplates()">全选</button>
+                                                <button class="btn btn-sm btn-link p-0" (click)="selectedTemplates = []">清空</button>
+                                            </div>
+                                        </div>
+                                        <div class="ab-tpl-grid">
+                                            <label class="ab-tpl-item" *ngFor="let t of execTemplates" [class.ab-tpl-on]="selectedTemplates.includes(t.id)" [title]="t.desc + (t.risk ? ' · ' + t.risk : '')">
+                                                <input type="checkbox" [checked]="selectedTemplates.includes(t.id)" (change)="toggleTemplate(t.id)" />
+                                                <span class="ab-tpl-text">
+                                                    <span class="ab-tpl-name">{{ t.name }} <span class="ab-pill muted">{{ t.commands.length }} 条</span></span>
+                                                    <span class="ab-muted ab-small">{{ t.desc }}</span>
+                                                    <span class="ab-tpl-risk" *ngIf="t.risk"><i class="fas fa-exclamation-triangle"></i> {{ t.risk }}</span>
+                                                </span>
+                                            </label>
+                                        </div>
+                                        <div class="ab-tpl-actions">
+                                            <span class="ab-muted ab-small">将新增 {{ templateAddCount }} 条</span>
+                                            <button class="btn btn-sm btn-secondary" (click)="templatePanelOpen = false">取消</button>
+                                            <button class="btn btn-sm btn-primary" (click)="applySelectedTemplates()" [disabled]="!selectedTemplates.length">套用所选（{{ selectedTemplates.length }}）</button>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
                             <div class="ab-form-row" *ngIf="edit.execMode !== 'none'">
                                 <label title="单次命令最长运行时间，超时后关闭 SSH 通道">超时</label>
@@ -324,7 +616,7 @@ const READ_ONLY_TEMPLATE = [
                                 </select>
                             </div>
                             <div class="ab-field" *ngIf="edit.execMode === 'allowlist'">
-                                <label title="每行一条；* 匹配任意字符，? 匹配单个字符；命令按 ; && || | 分段逐段匹配；白名单模式还会拒绝命令替换与重定向">允许命令（每行一条，支持 * 和 ?）</label>
+                                <label title="每行一条；* 匹配任意字符，? 匹配单个字符；命令按 ; && || | 分段逐段匹配；白名单模式还会拒绝命令替换与重定向">允许命令（{{ allowCount }} 条，每行一条，支持 * 和 ?）</label>
                                 <textarea class="form-control ab-mono" rows="4" [(ngModel)]="edit.allow" title="每行一条；* 匹配任意字符，? 匹配单个字符；命令按 ; && || | 分段逐段匹配；白名单模式还会拒绝命令替换与重定向"></textarea>
                             </div>
                             <div class="ab-warn" *ngIf="edit.execMode === 'any'">
@@ -528,6 +820,7 @@ const READ_ONLY_TEMPLATE = [
                 <span>记录 {{ auditStats.entries }} 条</span>
                 <span>分段 {{ auditStats.segments }}</span>
                 <span>大小 {{ fmtBytes(auditStats.bytes) }}</span>
+                <span *ngIf="auditStats.outputs">输出 {{ auditStats.outputs }} 份 / {{ fmtBytes(auditStats.outputBytes) }}</span>
                 <span class="ab-mono ab-small">{{ auditStats.dir }}</span>
             </div>
             <div class="ab-verify" *ngIf="verifyResult" [class.ok]="verifyResult.ok" [class.err]="!verifyResult.ok">
@@ -548,33 +841,82 @@ const READ_ONLY_TEMPLATE = [
                     <option value="error">错误</option>
                 </select>
             </div>
-            <table class="ab-table ab-audit-table">
-                <thead><tr><th>时间</th><th>Agent</th><th>操作</th><th>服务器</th><th>结果</th><th>耗时</th><th></th></tr></thead>
-                <tbody>
-                    <tr *ngFor="let e of auditEntries" (click)="toggleAudit(e)" class="ab-clickable">
-                        <td class="ab-nowrap">{{ fmtTime(e.ts) }}</td>
-                        <td>{{ e.agentName || e.agentId }}</td>
-                        <td class="ab-mono">{{ e.tool }}</td>
-                        <td class="ab-small">{{ serverName(e.serverId) }}</td>
-                        <td><span class="ab-pill" [ngClass]="e.decision === 'allow' ? 'ok' : (e.decision === 'deny' ? 'warn' : 'err')">{{ e.decision }}</span></td>
-                        <td class="ab-nowrap">{{ e.durationMs || 0 }} ms</td>
-                        <td><i class="fas" [ngClass]="expandedSeq === e.seq ? 'fa-chevron-up' : 'fa-chevron-down'"></i></td>
-                    </tr>
-                </tbody>
-            </table>
+            <div class="ab-table-wrap">
+                <table class="ab-table ab-audit-table">
+                    <thead>
+                        <tr>
+                            <th class="ab-col-seq">#</th>
+                            <th>时间</th>
+                            <th>Agent</th>
+                            <th>操作</th>
+                            <th>服务器</th>
+                            <th>结果</th>
+                            <th>耗时</th>
+                            <th class="ab-col-toggle"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <ng-container *ngFor="let e of auditPageEntries">
+                            <tr (click)="toggleAudit(e)" class="ab-clickable" [class.ab-row-open]="expandedSeq === e.seq">
+                                <td class="ab-col-seq">{{ e.seq }}</td>
+                                <td class="ab-nowrap">{{ fmtTime(e.ts) }}</td>
+                                <td>{{ e.agentName || e.agentId }}</td>
+                                <td class="ab-mono">{{ e.tool }}</td>
+                                <td class="ab-small">{{ serverName(e.serverId) }}</td>
+                                <td><span class="ab-pill" [ngClass]="e.decision === 'allow' ? 'ok' : (e.decision === 'deny' ? 'warn' : 'err')">{{ e.decision }}</span></td>
+                                <td class="ab-nowrap">{{ e.durationMs || 0 }} ms</td>
+                                <td class="ab-col-toggle"><i class="fas" [ngClass]="expandedSeq === e.seq ? 'fa-chevron-up' : 'fa-chevron-down'"></i></td>
+                            </tr>
+                            <tr class="ab-detail-row" *ngIf="expandedSeq === e.seq">
+                                <td colspan="8" (click)="$event.stopPropagation()">
+                                    <div class="ab-audit-detail">
+                                        <div class="ab-audit-detail-head">
+                                            <b>#{{ e.seq }}</b>
+                                            <span class="ab-mono ab-small">{{ e.requestId }}</span>
+                                            <span class="ab-muted" *ngIf="e.errorCode">{{ e.errorCode }} · {{ e.reason }}</span>
+                                        </div>
+                                        <div class="ab-detail-grid">
+                                            <div><div class="ab-field-label">参数（已脱敏）</div><pre class="ab-pre">{{ auditParamsText(e) }}</pre></div>
+                                            <div><div class="ab-field-label">结果摘要</div><pre class="ab-pre">{{ auditResultText(e) }}</pre></div>
+                                        </div>
+                                        <div class="ab-output-block">
+                                            <div class="ab-output-head">
+                                                <button class="btn btn-sm btn-secondary" *ngIf="e.output" (click)="revealOutput(e)" [disabled]="loadingOutput === e.seq">
+                                                    <i class="fas" [ngClass]="outputTexts[e.seq] ? 'fa-eye-slash' : 'fa-lock-open'"></i>
+                                                    {{ loadingOutput === e.seq ? '解密中…' : (outputTexts[e.seq] ? '收起输出' : '解密查看输出') }}
+                                                </button>
+                                                <span class="ab-muted ab-small" *ngIf="e.output">
+                                                    {{ fmtBytes(e.output.bytes) }}<span *ngIf="e.output.truncated"> · 已截断，仅保存前 {{ fmtBytes(e.output.storedBytes) }}</span>
+                                                    · AES-256-GCM 加密存储
+                                                </span>
+                                                <span class="ab-muted ab-small" *ngIf="!e.output && e.tool === 'ssh_exec'">该记录没有保存输出（0.1.5 之前的记录不含输出）</span>
+                                                <button class="btn btn-sm btn-link p-0 ab-output-copy" *ngIf="outputTexts[e.seq]?.text" (click)="copy(outputTexts[e.seq].text)">复制</button>
+                                            </div>
+                                            <pre class="ab-output" *ngIf="outputTexts[e.seq]">{{ outputTexts[e.seq].error ? outputTexts[e.seq].error : outputTexts[e.seq].text }}</pre>
+                                        </div>
+                                        <div class="ab-hash">
+                                            <span class="ab-mono ab-small ab-break">prev {{ e.prevHash }}</span>
+                                            <span class="ab-mono ab-small ab-break">hash {{ e.hash }}</span>
+                                            <span class="ab-mono ab-small ab-break" *ngIf="e.output">output sha256 {{ e.output.sha256 }}</span>
+                                        </div>
+                                    </div>
+                                </td>
+                            </tr>
+                        </ng-container>
+                    </tbody>
+                </table>
+            </div>
             <div class="ab-empty" *ngIf="!auditEntries.length">暂无审计记录。</div>
-            <div class="ab-audit-detail" *ngIf="expandedEntry">
-                <div class="ab-audit-detail-head">
-                    <b>#{{ expandedEntry.seq }}</b>
-                    <span class="ab-mono ab-small">{{ expandedEntry.requestId }}</span>
-                    <span class="ab-muted" *ngIf="expandedEntry.errorCode">{{ expandedEntry.errorCode }} · {{ expandedEntry.reason }}</span>
-                </div>
-                <div class="ab-grid-2">
-                    <div><div class="ab-field-label">参数（已脱敏）</div><pre>{{ auditParamsText(expandedEntry) }}</pre></div>
-                    <div><div class="ab-field-label">结果</div><pre>{{ auditResultText(expandedEntry) }}</pre></div>
-                </div>
-                <div class="ab-mono ab-small ab-break">prev {{ expandedEntry.prevHash }}</div>
-                <div class="ab-mono ab-small ab-break">hash {{ expandedEntry.hash }}</div>
+            <div class="ab-pager" *ngIf="auditEntries.length">
+                <span class="ab-muted ab-small">共 {{ auditEntries.length }} 条 · 第 {{ auditPage + 1 }} / {{ auditPageCount }} 页</span>
+                <select class="form-select form-select-sm" [(ngModel)]="auditPageSize" (change)="changeAuditPageSize()" title="每页显示的审计记录数">
+                    <option [ngValue]="50">50 条/页</option>
+                    <option [ngValue]="100">100 条/页</option>
+                    <option [ngValue]="200">200 条/页</option>
+                    <option [ngValue]="500">500 条/页</option>
+                </select>
+                <button class="btn btn-sm btn-secondary" (click)="prevAuditPage()" [disabled]="auditPage === 0" title="上一页">上一页</button>
+                <button class="btn btn-sm btn-secondary" (click)="nextAuditPage()" [disabled]="auditPage >= auditPageCount - 1" title="下一页">下一页</button>
             </div>
         </div>
     </section>
@@ -605,7 +947,7 @@ const READ_ONLY_TEMPLATE = [
                 <li><i class="fas fa-check"></i> SSH 密码/私钥口令从 Tabby Vault 或系统钥匙串按调用读取。</li>
                 <li><i class="fas fa-check"></i> 桥接存储仅包含策略、授权、令牌哈希和主机指纹。</li>
                 <li><i class="fas fa-check"></i> 每 Agent 令牌文件权限 0600，目录 0700（Windows 继承用户配置目录 ACL）。</li>
-                <li><i class="fas fa-check"></i> 审计记录不保存命令输出、文件内容或任何凭据；命令本身会脱敏后保存。</li>
+                <li><i class="fas fa-check"></i> 命令输出以 AES-256-GCM 加密保存在 <code>audit/output</code>，密钥 0600 单独存放、不随导出包提供；查看需在审计页手动解密，且该动作本身也会被记录。文件内容与凭据不写入审计。</li>
             </ul>
             <div class="ab-row">
                 <button class="btn btn-sm btn-secondary" (click)="openDataDir()">打开数据目录</button>
@@ -863,6 +1205,57 @@ const READ_ONLY_TEMPLATE = [
 .ab-policy-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .mt-1 { margin-top: 4px; }
 .ab-left { text-align: left; font-size: 11px; padding: 0; }
+/* --- audit table v2: seq column, inline detail, pager --- */
+.ab-table-wrap { width: 100%; overflow-x: auto; }
+.ab-col-seq { width: 54px; color: var(--theme-fg-more); font-variant-numeric: tabular-nums; }
+.ab-col-toggle { width: 28px; text-align: right; color: var(--theme-fg-more); }
+.ab-audit-table tbody tr.ab-clickable:hover { background: rgba(255,255,255,.035); }
+.ab-audit-table tbody tr.ab-row-open { background: rgba(255,255,255,.055); }
+.ab-detail-row > td { padding: 0 8px 10px !important; background: rgba(0,0,0,.14); border-bottom: 1px solid var(--theme-secondary); }
+.ab-detail-row .ab-audit-detail { margin-top: 0; border-top: 0; border-radius: 0 0 8px 8px; background: transparent; }
+.ab-detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+.ab-detail-grid pre { margin: 0; }
+.ab-output-block { margin-top: 8px; border-top: 1px dashed var(--theme-secondary); padding-top: 8px; }
+.ab-output-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ab-output-head .btn { white-space: nowrap; }
+.ab-output-copy { margin-left: auto; }
+.ab-output {
+    margin: 7px 0 0;
+    padding: 8px 10px;
+    background: var(--theme-bg);
+    border: 1px solid var(--theme-secondary);
+    border-radius: 6px;
+    font-family: var(--theme-font-family-mono, monospace);
+    font-size: 11px;
+    line-height: 1.5;
+    max-height: 360px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.ab-hash { display: flex; flex-direction: column; gap: 2px; margin-top: 7px; opacity: .7; }
+.ab-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.ab-pager .form-select { width: auto; height: 28px; padding: 1px 24px 1px 8px; font-size: 12px; }
+.ab-pager span { margin-right: auto; }
+
+/* --- multi-select template picker --- */
+.ab-tpl-row { align-items: flex-start; }
+.ab-tpl { flex: 1 1 100%; min-width: 0; }
+.ab-tpl > .btn { display: inline-flex; align-items: center; gap: 6px; }
+.ab-tpl-panel { margin-top: 6px; border: 1px solid var(--theme-secondary); border-radius: 8px; padding: 8px 9px; background: rgba(0,0,0,.1); }
+.ab-tpl-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }
+.ab-tpl-head .ab-row { gap: 10px; }
+.ab-tpl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(232px, 1fr)); gap: 4px; max-height: 268px; overflow-y: auto; }
+.ab-tpl-item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border: 1px solid transparent; border-radius: 6px; cursor: pointer; margin: 0; }
+.ab-tpl-item:hover { background: rgba(255,255,255,.04); }
+.ab-tpl-item.ab-tpl-on { border-color: var(--theme-primary); background: rgba(255,255,255,.05); }
+.ab-tpl-item input[type="checkbox"] { margin-top: 1px; }
+.ab-tpl-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ab-tpl-name { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
+.ab-tpl-risk { color: #d9a441; font-size: 11px; }
+.ab-tpl-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.ab-tpl-actions > span { margin-right: auto; }
+
 @media (max-width: 1000px) {
     .ab-split { grid-template-columns: 1fr; }
     .ab-agent-list { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -895,7 +1288,13 @@ export class AgentBridgeSettingsTabComponent extends BaseComponent implements On
     auditEntries: AuditEntry[] = []
     expandedSeq: number | null = null
     auditFilter = { agentId: '', tool: '', decision: '' }
-    auditStats: any = { entries: 0, segments: 0, bytes: 0, dir: '' }
+    auditPage = 0
+    auditPageSize = 50
+    auditStats: any = { entries: 0, segments: 0, bytes: 0, outputs: 0, outputBytes: 0, dir: '' }
+    outputTexts: Record<number, { text?: string, bytes?: number, storedBytes?: number, truncated?: boolean, sha256?: string, error?: string }> = {}
+    loadingOutput: number | null = null
+    templatePanelOpen = false
+    selectedTemplates: string[] = []
     verifyResult: any = null
     message = ''
     messageType: 'ok' | 'error' = 'ok'
@@ -988,8 +1387,42 @@ export class AgentBridgeSettingsTabComponent extends BaseComponent implements On
         return this.agents.find(a => a.id === this.selectedAgentId) ?? null
     }
 
-    get expandedEntry (): AuditEntry | null {
-        return this.auditEntries.find(e => e.seq === this.expandedSeq) ?? null
+    get auditPageCount (): number {
+        return Math.max(1, Math.ceil(this.auditEntries.length / this.auditPageSize))
+    }
+
+    get auditPageEntries (): AuditEntry[] {
+        const start = this.auditPage * this.auditPageSize
+        return this.auditEntries.slice(start, start + this.auditPageSize)
+    }
+
+    get execTemplates (): ExecTemplate[] {
+        return EXEC_TEMPLATES
+    }
+
+    get allowCount (): number {
+        return this.lines(this.edit?.allow ?? '').length
+    }
+
+    /** How many rules the selected templates would add (deduplicated). */
+    get templateAddCount (): number {
+        if (!this.edit) {
+            return 0
+        }
+        const existing = new Set(this.lines(this.edit.allow))
+        let count = 0
+        for (const t of EXEC_TEMPLATES) {
+            if (!this.selectedTemplates.includes(t.id)) {
+                continue
+            }
+            for (const cmd of t.commands) {
+                if (!existing.has(cmd)) {
+                    existing.add(cmd)
+                    count++
+                }
+            }
+        }
+        return count
     }
 
     async loadAll (): Promise<void> {
@@ -1495,6 +1928,8 @@ export class AgentBridgeSettingsTabComponent extends BaseComponent implements On
     }
 
     private loadEdit (grant: Grant): void {
+        this.templatePanelOpen = false
+        this.selectedTemplates = []
         this.edit = {
             execMode: grant.exec.mode,
             allow: (grant.exec.allow ?? []).join('\n'),
@@ -1554,17 +1989,51 @@ export class AgentBridgeSettingsTabComponent extends BaseComponent implements On
         return icons[d.id] ?? 'fa-plug'
     }
 
-    applyExecPreset (event: any): void {
-        const value = event?.target?.value
-        if (!value) {
+    toggleTemplate (id: string): void {
+        const idx = this.selectedTemplates.indexOf(id)
+        if (idx >= 0) {
+            this.selectedTemplates = this.selectedTemplates.filter(x => x !== id)
+        } else {
+            this.selectedTemplates = [...this.selectedTemplates, id]
+        }
+        this.render()
+    }
+
+    selectAllTemplates (): void {
+        this.selectedTemplates = EXEC_TEMPLATES.map(t => t.id)
+        this.render()
+    }
+
+    /** Merge (never replace) the selected presets into the allowlist. */
+    applySelectedTemplates (): void {
+        if (!this.edit) {
             return
         }
-        this.edit.allow = (value === 'status' ? STATUS_TEMPLATE : READ_ONLY_TEMPLATE).join('\n')
-        this.edit.execMode = 'allowlist'
-        if (event.target) {
-            event.target.value = ''
+        const current = this.lines(this.edit.allow)
+        const existing = new Set(current)
+        let added = 0
+        const names: string[] = []
+        for (const t of EXEC_TEMPLATES) {
+            if (!this.selectedTemplates.includes(t.id)) {
+                continue
+            }
+            names.push(t.name)
+            for (const cmd of t.commands) {
+                if (!existing.has(cmd)) {
+                    existing.add(cmd)
+                    current.push(cmd)
+                    added++
+                }
+            }
         }
-        this.toast(value === 'status' ? '已套用仅状态检查模板' : '已套用只读运维模板')
+        this.edit.allow = current.join('\n')
+        this.edit.execMode = 'allowlist'
+        this.selectedTemplates = []
+        this.templatePanelOpen = false
+        this.toast(added
+            ? `已套用 ${names.join('、')}，新增 ${added} 条规则（共 ${current.length} 条）`
+            : `所选模板的命令已全部存在（共 ${current.length} 条）`)
+        this.render()
     }
 
     addRoot (kind: 'upload' | 'download' | 'list', event: any): void {
@@ -1631,12 +2100,6 @@ export class AgentBridgeSettingsTabComponent extends BaseComponent implements On
             BRIDGE_MISSING: '桥接脚本缺失',
         }
         return code ? (labels[code] ?? code) : ''
-    }
-
-    applyReadOnlyTemplate (): void {
-        this.edit.allow = READ_ONLY_TEMPLATE.join('\n')
-        this.edit.execMode = 'allowlist'
-        this.toast('已套用只读命令模板，请按需调整')
     }
 
     private mbToBytes (value: any, fallbackMB: number): number {
@@ -1777,8 +2240,13 @@ export class AgentBridgeSettingsTabComponent extends BaseComponent implements On
         if (this.auditFilter.decision) {
             filter.decision = this.auditFilter.decision
         }
-        this.auditEntries = this.bridge.recentAudit(300, filter)
+        // Load a deeper window so pagination is meaningful; the table only renders
+        // one page at a time.
+        this.auditEntries = this.bridge.recentAudit(2000, filter)
         this.auditStats = this.bridge.audit.status()
+        this.auditPage = 0
+        this.outputTexts = {}
+        this.render()
     }
 
     verifyAudit (): void {
@@ -1787,7 +2255,59 @@ export class AgentBridgeSettingsTabComponent extends BaseComponent implements On
     }
 
     toggleAudit (e: AuditEntry): void {
-        this.expandedSeq = this.expandedSeq === e.seq ? null : e.seq
+        const opening = this.expandedSeq !== e.seq
+        this.expandedSeq = opening ? e.seq : null
+        this.render()
+        if (opening) {
+            // Keep the detail visible when the row sits at the bottom of the viewport.
+            setTimeout(() => {
+                try {
+                    ;(document.querySelector('tr.ab-detail-row') as HTMLElement | null)
+                        ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+                } catch { }
+            }, 60)
+        }
+    }
+
+    changeAuditPageSize (): void {
+        this.auditPage = 0
+        this.render()
+    }
+
+    prevAuditPage (): void {
+        this.auditPage = Math.max(0, this.auditPage - 1)
+        this.render()
+    }
+
+    nextAuditPage (): void {
+        this.auditPage = Math.min(this.auditPageCount - 1, this.auditPage + 1)
+        this.render()
+    }
+
+    /**
+     * Decrypt (or hide) the stored output for one record. The backend verifies the
+     * blob hash against the audit chain and records the reveal itself.
+     */
+    revealOutput (e: AuditEntry): void {
+        if (this.outputTexts[e.seq]) {
+            const next = { ...this.outputTexts }
+            delete next[e.seq]
+            this.outputTexts = next
+            this.render()
+            return
+        }
+        this.loadingOutput = e.seq
+        this.render()
+        try {
+            const result = this.bridge.readAuditOutput(e.seq)
+            this.outputTexts = { ...this.outputTexts, [e.seq]: result }
+            this.auditStats = this.bridge.audit.status()
+        } catch (err: any) {
+            this.outputTexts = { ...this.outputTexts, [e.seq]: { error: err?.message ?? String(err) } }
+        } finally {
+            this.loadingOutput = null
+            this.render()
+        }
     }
 
     auditParamsText (e: AuditEntry): string {
@@ -1833,6 +2353,7 @@ export class AgentBridgeSettingsTabComponent extends BaseComponent implements On
             const dir = this.bridge.archiveAudit()
             this.expandedSeq = null
             this.verifyResult = null
+            this.outputTexts = {}
             this.loadAudit()
             this.toast('已归档到 ' + dir)
         } catch (e: any) {

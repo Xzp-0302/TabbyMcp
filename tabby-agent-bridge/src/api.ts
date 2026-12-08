@@ -8,7 +8,7 @@
 
 export const PLUGIN_PACKAGE = 'tabby-agent-bridge'
 export const PLUGIN_NAME = 'Agent SSH Bridge'
-export const PLUGIN_VERSION = '0.1.4'
+export const PLUGIN_VERSION = '0.1.5'
 export const DEFAULT_PORT = 37653
 export const MCP_PATH = '/mcp'
 export const HEALTH_PATH = '/health'
@@ -128,6 +128,22 @@ export interface BridgeStore {
     serverOverrides: Record<string, ServerOverride>
 }
 
+/**
+ * Reference to an encrypted command-output blob. The audit record only stores
+ * metadata plus the SHA-256 of the plaintext, so the hash chain also covers the
+ * output without inflating the JSONL log.
+ */
+export interface AuditOutputRef {
+    /** File name inside <audit>/output. */
+    ref: string
+    /** Plaintext size in bytes (before the 1 MB cap). */
+    bytes: number
+    /** Total bytes stored (after truncation). */
+    storedBytes: number
+    sha256: string
+    truncated: boolean
+}
+
 export interface AuditEntry {
     seq: number
     ts: number
@@ -143,6 +159,7 @@ export interface AuditEntry {
     result?: any
     durationMs?: number
     clientIp?: string
+    output?: AuditOutputRef
     prevHash: string
     hash: string
 }

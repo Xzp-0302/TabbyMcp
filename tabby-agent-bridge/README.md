@@ -15,7 +15,8 @@
 - **路径限域**：远端路径必须落在授权目录内，并在连接后通过 `realpath` 复查，阻止符号链接逃逸；本机读写目录默认关闭。
 - **主机密钥校验**：首次连接失败并展示 SHA256 指纹，需人工信任；指纹变更时拒绝连接。
 - **安全存储**：SSH 密码/私钥口令仍由 Tabby Vault 或系统钥匙串管理，桥接不复制；自身仅存令牌 scrypt 哈希、策略与指纹。
-- **防篡改审计**：哈希链（每条记录包含前一条哈希），分段轮转，支持完整性校验、导出与归档。
+- **防篡改审计**：哈希链（每条记录包含前一条哈希），分段轮转，支持完整性校验、导出与归档；列表带序号与分页，详情在行内展开。
+- **指令输出可追溯**：`ssh_exec` 的 stdout/stderr 以 AES-256-GCM 加密存于 `audit/output`，在审计详情中“解密查看输出”，查看动作本身也会记入审计。
 - **传输加固**：仅绑定 `127.0.0.1`、Host/Origin 校验、Bearer 令牌、限流、并发上限、请求体上限、超时与输出上限。
 
 ## 架构
@@ -48,16 +49,21 @@
 
 客户端通过 stdio 启动桥接脚本，因此需要 **Node.js 18+**。插件会自动查找 PATH、WorkBuddy 内置 Node（`~/.workbuddy/binaries/node/versions/*/node.exe`）以及常见安装目录；找不到时会在接入时明确报 `NODE_REQUIRED`。
 
-### 本地开发 / 测试
+### 本地部署 / 升级
 
-```powershell
+完整的本机部署、升级、回滚与卸载步骤见 **[DEPLOY.md](DEPLOY.md)**。最短路径：
+
+```bash
 cd tabby-agent-bridge
 npm install --legacy-peer-deps
-npm run build
-node scripts/deploy.js            # 复制到 %APPDATA%\tabby\plugins\tabby-agent-bridge
+npm run typecheck && npm test && npm run build
+npm run deploy
 ```
 
-重启 Tabby → 设置 → **Agent SSH Bridge**。
+`npm run deploy` 会复制到 `<Tabby 数据目录>/plugins/node_modules/tabby-agent-bridge`。
+**完全退出并重启 Tabby** → 设置 → **Agent SSH Bridge**。
+
+> 必须是 `plugins/node_modules/tabby-agent-bridge`。直接放在 `plugins/` 根目录不会被 Tabby 发现。
 
 ### 从 Tabby 插件市场搜索安装
 
@@ -148,8 +154,8 @@ npm publish --access public
 | 命令滥用 | 默认禁用；白名单 + 拒绝规则 + 超时/输出上限；无 PTY，避免交互式提权 |
 | 路径逃逸 | 远端路径白名单 + `realpath` 复查；本机读写根目录白名单 + 真实路径复核；拒绝符号链接写入 |
 | 中间人攻击 | 主机密钥固定（TOFU + 人工确认）；指纹变更拒绝连接 |
-| 审计篡改 | 哈希链 + 序列号 + 文件权限 0600；UI 可校验、导出 |
-| 日志泄露 | 审计仅保存脱敏参数与结果摘要（退出码/字节数），不保存 stdout/stderr、文件内容、令牌 |
+| 审计篡改 | 哈希链 + 序列号 + 文件权限 0600；输出密文与记录中的 SHA-256 绑定；UI 可校验、导出 |
+| 日志泄露 | 审计参数脱敏；stdout/stderr 单独 AES-256-GCM 加密（密钥 0600、不随导出包提供），需手动解密；文件内容与令牌不入库 |
 | 资源耗尽 | 每 Agent 限流、全局并发上限、请求体上限、传输大小上限、执行超时 |
 
 ## 数据文件
@@ -161,6 +167,8 @@ store.json                 策略、授权、令牌哈希、主机指纹
 agents/<agentId>.token     供 stdio 桥接读取的令牌文件（0600）
 audit/audit-000001.jsonl   哈希链审计日志（0600）
 audit/state.json           当前链头、序列号、分段大小
+audit/output/*.enc         命令输出密文（AES-256-GCM，每条记录一个文件）
+audit/output.key           输出加密密钥（0600；备份审计时必须一并备份）
 ```
 
 SSH 凭据不在其中；它们仍在 Tabby 的 Vault / 系统钥匙串里。
@@ -197,5 +205,5 @@ bin/mcp-stdio-bridge.js        stdio ⇄ HTTP
 - 不支持 `ProxyCommand`、SOCKS/HTTP 代理；支持跳板机（`jumpHost`，最多 3 层）。
 - `russh` 是 Tabby 自带的 SSH 实现，本插件改用随包捆绑的 `ssh2`，以获得稳定的 SFTP 与主机密钥回调；二者算法支持存在差异。
 - 多窗口下只有一个窗口能占用端口；其他窗口显示“端口被占用”。
-- 审计日志未做加密（完整性有保障，机密性依赖磁盘/用户目录 ACL）。
+- 审计记录元数据（命令、参数、退出码）未加密，仅命令输出做了 AES-256-GCM 加密；整体机密性仍依赖磁盘/用户目录 ACL 与 `audit/output.key` 的权限。
 - Agent 与 Tabby 以同一 OS 用户运行时，Agent 进程理论上可读取令牌文件；这是本地 MCP 的固有限制，详见 `SECURITY.md`。

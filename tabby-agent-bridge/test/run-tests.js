@@ -189,6 +189,69 @@ async function main () {
         assert.strictEqual(v.reason, 'record hash mismatch')
     })
 
+    check('encrypts command output at rest and verifies it on read', () => {
+        const outAudit = new AuditService(log)
+        outAudit.init(path.join(tmpRoot, 'audit-output'), 1024 * 1024)
+        const transcript = '$ echo hi\nhi\n'
+        const ref = outAudit.captureOutput(transcript)
+        assert.ok(ref && ref.ref.endsWith('.enc'))
+        const file = path.join(outAudit.outputDir, ref.ref)
+        const blob = fs.readFileSync(file)
+        assert.ok(!blob.toString('utf8').includes('echo hi'), 'encrypted blob must not contain plaintext')
+        assert.strictEqual(blob.subarray(0, 4).toString(), 'ABO1')
+
+        const entry = outAudit.logTool({
+            requestId: 'out1', agentId: 'a1', agentName: 'test', tool: 'ssh_exec',
+            decision: 'allow', output: ref, result: { exitCode: 0 },
+        })
+        assert.strictEqual(entry.output.sha256, ref.sha256)
+        const found = outAudit.findEntry(entry.seq)
+        assert.ok(found && found.output)
+        assert.strictEqual(outAudit.readOutput(found.output).text, transcript)
+        assert.strictEqual(outAudit.verify().ok, true)
+
+        const tampered = Buffer.from(blob)
+        tampered[tampered.length - 1] ^= 0xff
+        fs.writeFileSync(file, tampered)
+        let err = null
+        try {
+            outAudit.readOutput(found.output)
+        } catch (e) {
+            err = e
+        }
+        assert.ok(err, 'tampered blob must be rejected')
+        assert.strictEqual(err.code, 'OUTPUT_TAMPERED')
+        assert.strictEqual(outAudit.verify().ok, true, 'blob tampering must not affect the log chain')
+    })
+    check('caps stored output and flags truncation', () => {
+        const capAudit = new AuditService(log)
+        capAudit.init(path.join(tmpRoot, 'audit-output-cap'), 1024 * 1024)
+        const ref = capAudit.captureOutput('x'.repeat(64), 16)
+        assert.strictEqual(ref.truncated, true)
+        assert.strictEqual(ref.bytes, 64)
+        assert.strictEqual(ref.storedBytes, 16)
+        const read = capAudit.readOutput(ref)
+        assert.strictEqual(read.text.length, 16)
+    })
+    check('template presets contain no shell operators', () => {
+        const { EXEC_TEMPLATES } = require('../test-build/components/settingsTab.component')
+        assert.ok(EXEC_TEMPLATES.length >= 12)
+        const ids = new Set()
+        for (const t of EXEC_TEMPLATES) {
+            assert.ok(!ids.has(t.id), 'duplicate template id ' + t.id)
+            ids.add(t.id)
+            assert.ok(t.commands.length > 0, 'empty template ' + t.id)
+            for (const cmd of t.commands) {
+                assert.ok(!/[;&|<>`]|\$\(|\$\{/.test(cmd.replace(/\*/g, 'x')), `template ${t.id} has shell operator: ${cmd}`)
+                assert.strictEqual(cmd, cmd.trim())
+            }
+        }
+        const docker = EXEC_TEMPLATES.find(t => t.id === 'docker')
+        assert.ok(docker.commands.some(c => c.includes('docker logs')))
+        const k8s = EXEC_TEMPLATES.find(t => t.id === 'k8s-read')
+        assert.ok(k8s.commands.some(c => c.includes('kubectl get')))
+    })
+
     // ---------------- policy ----------------
     console.log('\npolicy')
     stubs.sharedConfig.store.profiles = [{
@@ -313,6 +376,11 @@ async function main () {
         const payload = JSON.parse(firstText(r))
         assert.strictEqual(payload.exit_code, 0)
         assert.ok(payload.stdout.includes('ok: uptime'))
+        const logged = audit2.readRecent(5).find(e => e.tool === 'ssh_exec' && e.decision === 'allow' && e.output)
+        assert.ok(logged, 'ssh_exec must store an encrypted transcript')
+        const output = audit2.readOutput(logged.output)
+        assert.ok(output.text.includes('ok: uptime'), 'stored transcript must contain stdout')
+        assert.ok(output.text.startsWith('$ uptime'))
     })
     await checkAsync('ssh_exec chained command is denied and audited', async () => {
         const r = await toolCall(port, token, 'ssh_exec', { server_id: 'ssh:test', command: 'uptime; id' }, 5)

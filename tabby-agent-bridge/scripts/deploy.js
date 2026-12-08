@@ -45,7 +45,7 @@ fs.mkdirSync(dest, { recursive: true })
 if (!fs.existsSync(rootManifest)) {
     fs.writeFileSync(rootManifest, JSON.stringify({ name: 'tabby-user-plugins', private: true }, null, 2) + '\n')
 }
-for (const entry of ['package.json', 'dist', 'bin', 'README.md', 'SECURITY.md', 'LICENSE']) {
+for (const entry of ['package.json', 'dist', 'bin', 'README.md', 'SECURITY.md', 'DEPLOY.md', 'LICENSE']) {
     const from = path.join(root, entry)
     if (!fs.existsSync(from)) {
         continue

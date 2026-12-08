@@ -6,6 +6,7 @@ import { LogService, Logger } from 'tabby-core'
 import {
     AgentRecord,
     AuditEntry,
+    AuditOutputRef,
     LATEST_PROTOCOL_VERSION,
     MAX_REQUEST_BYTES,
     MCP_PATH,
@@ -476,6 +477,7 @@ export class McpService {
 
             let text: string
             let summary: any = {}
+            let outputRef: AuditOutputRef | undefined
             switch (name) {
             case 'list_servers': {
                 const servers = this.store.servers().filter(s => this.store.getGrant(agent.id, s.id)?.enabled)
@@ -512,6 +514,12 @@ export class McpService {
                     truncated: result.truncated,
                     timedOut: result.timedOut,
                 }
+                // Keep the full command transcript (encrypted) so operators can
+                // inspect what actually ran instead of only byte counts.
+                const transcript = result.stderr
+                    ? `$ ${args.command}\n${result.stdout}\n--- stderr ---\n${result.stderr}`
+                    : `$ ${args.command}\n${result.stdout}`
+                outputRef = this.audit.captureOutput(transcript)
                 text = JSON.stringify({
                     server_id: serverId,
                     exit_code: result.exitCode,
@@ -618,6 +626,7 @@ export class McpService {
                 decision: 'allow',
                 durationMs: Date.now() - started,
                 result: { ...summary, requestId },
+                output: outputRef,
             })
             return {
                 content: [{ type: 'text', text }],

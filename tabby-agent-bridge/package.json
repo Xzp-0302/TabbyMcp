@@ -1,6 +1,6 @@
 {
   "name": "tabby-agent-bridge",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Agent SSH Bridge for Tabby: scoped, audited SSH/SCP access for local AI agents over MCP",
   "keywords": [
     "tabby-plugin",
@@ -17,6 +17,7 @@
     "bin",
     "README.md",
     "SECURITY.md",
+    "DEPLOY.md",
     "LICENSE"
   ],
   "author": {

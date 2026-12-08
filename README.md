@@ -8,16 +8,19 @@
 | --- | --- |
 | 插件源码 | [tabby-agent-bridge](tabby-agent-bridge) |
 | 本地已部署 | `%APPDATA%\tabby\plugins\node_modules\tabby-agent-bridge` |
-| 数据目录 | `%APPDATA%\tabby\agent-bridge`（store.json / agents/*.token / audit/*.jsonl） |
+| 数据目录 | `%APPDATA%\tabby\agent-bridge`（store.json / agents/*.token / audit/*.jsonl / audit/output/*.enc） |
 
 ## 快速开始
 
+完整步骤见 **[部署与升级手册](tabby-agent-bridge/DEPLOY.md)**。
+
 1. 重启 Tabby → 设置 → **Agent SSH Bridge**。
 2. 「Agent 与接入」→ 发现本机 Agent（含 **Codex**、Claude Desktop、Cursor、VS Code 等）→ 一键接入。
-3. 勾选允许的服务器 → 配置命令白名单 / 远端目录 / 传输上限。
+3. 勾选允许的服务器 → 配置命令白名单 / 远端目录 / 传输上限（模板可多选）。
 4. **写配置不等于已连接**：新开会话或重启客户端；WorkBuddy 需在「连接器管理 → 我的 MCP」点“信任”，确认工具数为 6。
-4. 「服务器」→ 填写/确认登录用户（Tabby 未填用户名时必填）→ 测试 → 核对并信任主机指纹。
-5. 大文件传输：在策略里把上限设为“不限制”，并开启“本机文件访问”的读写目录。
+5. 「服务器」→ 填写/确认登录用户（Tabby 未填用户名时必填）→ 测试 → 核对并信任主机指纹。
+6. 大文件传输：在策略里把上限设为“不限制”，并开启“本机文件访问”的读写目录。
+7. 审计页：按序号分页浏览；点击行内展开详情；“解密查看输出”可查看 `ssh_exec` 的原始 stdout/stderr。
 
 ## 开发
 
@@ -25,7 +28,7 @@
 cd tabby-agent-bridge
 npm install --legacy-peer-deps
 npm run typecheck
-npm test            # 43 项：鉴权、策略绕过、MCP、审计、Codex/JSON 配置写入、SSH/SFTP
+npm test            # 48 项：鉴权、策略绕过、MCP、审计与输出加密、Codex/JSON 配置写入、SSH/SFTP
 npm run build
 npm run deploy
 ```
@@ -34,8 +37,8 @@ Tabby 只从 `<plugins>/node_modules` 发现用户插件（NODE_PATH 机制）�
 
 ## 当前验证
 
-- 无头测试 45/45：令牌鉴权、DNS rebinding 防护、命令白名单绕过、路径逃逸、主机密钥首次信任/变更、审计篡改与删除检测、stdio 桥接、Codex TOML 托管块。
-- 真实 Tabby 1.0.238 隔离实例 E2E：插件加载、设置页渲染、服务随启动运行、UI 创建 Agent、MCP initialize/tools/list/list_servers、审计校验、服务器授权与只读模板、Codex 发现。
+- 无头测试 48/48：令牌鉴权、DNS rebinding 防护、命令白名单绕过、路径逃逸、主机密钥首次信任/变更、审计篡改与删除检测、输出加密与篡改检测、stdio 桥接、Codex TOML 托管块。
+- 真实 Tabby 1.0.238 隔离实例 E2E：插件加载、设置页渲染、服务随启动运行、UI 创建 Agent、MCP initialize/tools/list/list_servers、审计分页与行内展开、输出解密、模板多选合并、服务器授权、Codex 发现。
 - 纯 JS SSH 加密回退路径（移除 ssh2 原生绑定）通过全部传输测试，适配 Electron ABI。
 
 ## 发布到 Tabby 插件搜索

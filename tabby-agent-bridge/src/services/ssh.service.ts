@@ -8,6 +8,7 @@ import { Client } from 'ssh2'
 import { CredentialsService, ResolvedCredentials } from './credentials.service'
 import { StoreService } from './store.service'
 import { isRemotePathAllowed, normalizeRemotePath } from '../utils'
+import { BridgeError } from '../errors'
 
 export interface PendingHostKey {
     serverId: string
@@ -40,12 +41,7 @@ export interface ListEntry {
     mode: number
 }
 
-export class BridgeError extends Error {
-    constructor (public code: string, message: string, public detail?: any) {
-        super(message)
-        this.name = 'BridgeError'
-    }
-}
+export { BridgeError } from '../errors'
 
 const MAX_JUMP_DEPTH = 3
 

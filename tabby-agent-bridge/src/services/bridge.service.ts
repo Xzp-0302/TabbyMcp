@@ -277,6 +277,23 @@ export class BridgeService {
         return this.audit.readRecent(limit, filter)
     }
 
+    /**
+     * Decrypt a stored command transcript on demand. Viewing is itself audited,
+     * and the blob hash is checked against the record before returning anything.
+     */
+    readAuditOutput (seq: number): { text: string, bytes: number, storedBytes: number, truncated: boolean, sha256: string } {
+        const entry = this.audit.findEntry(seq)
+        if (!entry) {
+            throw new BridgeError('AUDIT_NOT_FOUND', `未找到第 ${seq} 条审计记录`)
+        }
+        if (!entry.output) {
+            throw new BridgeError('NO_OUTPUT', '该记录没有保存输出（只有 ssh_exec 会保存，且需 0.1.5 及以上版本）')
+        }
+        const result = this.audit.readOutput(entry.output)
+        this.audit.logAdmin('audit.output_view', { seq, bytes: result.storedBytes, truncated: result.truncated })
+        return result
+    }
+
     verifyAudit (): ReturnType<AuditService['verify']> {
         return this.audit.verify()
     }

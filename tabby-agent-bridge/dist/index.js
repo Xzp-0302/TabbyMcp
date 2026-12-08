@@ -21187,7 +21187,7 @@ exports.defaultSettings = defaultSettings;
 exports.defaultStore = defaultStore;
 exports.PLUGIN_PACKAGE = 'tabby-agent-bridge';
 exports.PLUGIN_NAME = 'Agent SSH Bridge';
-exports.PLUGIN_VERSION = '0.1.4';
+exports.PLUGIN_VERSION = '0.1.5';
 exports.Wg = 37653;
 exports.MCP_PATH = '/mcp';
 exports.HEALTH_PATH = '/health';
@@ -21326,43 +21326,300 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.AgentBridgeSettingsTabComponent = void 0;
+exports.AgentBridgeSettingsTabComponent = exports.EXEC_TEMPLATES = void 0;
 const os = __importStar(__webpack_require__(857));
 const path = __importStar(__webpack_require__(6928));
 const core_1 = __webpack_require__(976);
 const tabby_core_1 = __webpack_require__(7414);
 const bridge_service_1 = __webpack_require__(4737);
 const utils_1 = __webpack_require__(205);
-const STATUS_TEMPLATE = [
-    'uptime',
-    'df -h',
-    'free -m',
-    'whoami',
-    'hostname',
-    'uname -a',
-    'systemctl is-active *',
-    'docker ps',
+/**
+ * Curated allowlist presets. Every pattern is a single simple command: no
+ * pipes, redirection or substitution, because allowlist mode validates each
+ * shell segment and rejects those operators.
+ */
+exports.EXEC_TEMPLATES = [
+    {
+        id: 'status',
+        name: '基础状态',
+        group: '基础',
+        desc: '主机、负载、内存、磁盘',
+        commands: [
+            'uptime',
+            'whoami',
+            'hostname',
+            'uname -a',
+            'date',
+            'df -h',
+            'df -i',
+            'free -m',
+            'nproc',
+        ],
+    },
+    {
+        id: 'readonly',
+        name: '只读运维',
+        group: '基础',
+        desc: '查看系统与目录，不改动任何内容',
+        commands: [
+            'id',
+            'pwd',
+            'ls',
+            'ls -la *',
+            'ls -lah *',
+            'cat /etc/os-release',
+            'cat /etc/hostname',
+            'cat /proc/loadavg',
+            'stat *',
+            'file *',
+            'wc -l *',
+            'du -sh *',
+            'env',
+            'printenv',
+        ],
+    },
+    {
+        id: 'process',
+        name: '进程与资源',
+        group: '基础',
+        desc: '进程列表、资源占用、端口持有者',
+        commands: [
+            'ps aux',
+            'ps -ef',
+            'top -b -n 1',
+            'pgrep -a *',
+            'pidof *',
+            'lsof -p *',
+        ],
+    },
+    {
+        id: 'logs',
+        name: '日志排查',
+        group: '诊断',
+        desc: '系统日志、内核日志、应用日志尾部',
+        commands: [
+            'journalctl -n 200',
+            'journalctl -n 200 --no-pager',
+            'journalctl -u * -n 200 --no-pager',
+            'journalctl --since *',
+            'dmesg -T',
+            'tail -n 200 *',
+            'tail -n 500 *',
+            'cat /var/log/syslog',
+            'cat /var/log/messages',
+        ],
+    },
+    {
+        id: 'systemd',
+        name: 'systemd 服务',
+        group: '运维',
+        desc: '查看与控制服务（含重启、停止）',
+        risk: '包含 start/stop/restart，会改变服务状态',
+        commands: [
+            'systemctl status *',
+            'systemctl is-active *',
+            'systemctl is-enabled *',
+            'systemctl list-units *',
+            'systemctl list-unit-files *',
+            'systemctl start *',
+            'systemctl stop *',
+            'systemctl restart *',
+            'systemctl reload *',
+            'systemctl daemon-reload',
+        ],
+    },
+    {
+        id: 'network',
+        name: '网络诊断',
+        group: '诊断',
+        desc: '监听端口、路由、连通性、DNS',
+        commands: [
+            'ss -tunlp',
+            'ss -s',
+            'netstat -tunlp',
+            'ip addr',
+            'ip route',
+            'ip link',
+            'ping -c 4 *',
+            'curl -I *',
+            'curl -sS -m 10 *',
+            'dig *',
+            'nslookup *',
+            'traceroute -m 15 *',
+        ],
+    },
+    {
+        id: 'security',
+        name: '安全审计',
+        group: '诊断',
+        desc: '登录记录、防火墙、SELinux 状态',
+        commands: [
+            'last -n 20',
+            'who',
+            'w',
+            'ufw status',
+            'ufw status verbose',
+            'iptables -L -n',
+            'firewall-cmd --list-all',
+            'getenforce',
+        ],
+    },
+    {
+        id: 'docker',
+        name: 'Docker 容器',
+        group: '容器',
+        desc: '列表、日志、巡检、资源占用',
+        commands: [
+            'docker ps',
+            'docker ps -a',
+            'docker ps --format *',
+            'docker images',
+            'docker logs --tail 200 *',
+            'docker logs --tail 1000 *',
+            'docker inspect *',
+            'docker stats --no-stream',
+            'docker version',
+            'docker info',
+            'docker port *',
+            'docker top *',
+            'docker system df',
+            'docker volume ls',
+            'docker network ls',
+            'docker compose ps',
+            'docker compose ps -a',
+        ],
+    },
+    {
+        id: 'compose',
+        name: 'Docker Compose',
+        group: '容器',
+        desc: '编排状态、日志、配置与启停',
+        risk: '包含 up/down/restart，会改变容器状态',
+        commands: [
+            'docker compose ps',
+            'docker compose ps -a',
+            'docker compose logs --tail 200 *',
+            'docker compose logs --tail 1000 *',
+            'docker compose config',
+            'docker compose images',
+            'docker compose top',
+            'docker compose up -d',
+            'docker compose up -d *',
+            'docker compose restart *',
+            'docker compose stop *',
+            'docker compose pull',
+            'docker compose pull *',
+        ],
+    },
+    {
+        id: 'k8s-read',
+        name: 'Kubernetes 只读',
+        group: '容器',
+        desc: '查询资源、日志、事件、滚动状态',
+        commands: [
+            'kubectl get *',
+            'kubectl describe *',
+            'kubectl logs *',
+            'kubectl logs --tail=200 *',
+            'kubectl logs --tail=1000 *',
+            'kubectl top *',
+            'kubectl version',
+            'kubectl cluster-info',
+            'kubectl config view',
+            'kubectl config current-context',
+            'kubectl api-resources',
+            'kubectl explain *',
+            'kubectl rollout status *',
+            'kubectl rollout history *',
+        ],
+    },
+    {
+        id: 'k8s-write',
+        name: 'Kubernetes 变更',
+        group: '容器',
+        desc: '发布、伸缩、重启、回滚',
+        risk: '会修改集群资源，请仅在确有需要时授予',
+        commands: [
+            'kubectl apply -f *',
+            'kubectl set image *',
+            'kubectl scale *',
+            'kubectl rollout restart *',
+            'kubectl rollout undo *',
+            'kubectl delete pod *',
+            'kubectl annotate *',
+            'kubectl label *',
+        ],
+    },
+    {
+        id: 'git',
+        name: 'Git 部署',
+        group: '运维',
+        desc: '查看仓库状态与拉取代码',
+        risk: '包含 pull/fetch，会改动工作目录',
+        commands: [
+            'git -C * status',
+            'git -C * log --oneline -n 20',
+            'git -C * rev-parse HEAD',
+            'git -C * branch --show-current',
+            'git -C * fetch',
+            'git -C * pull',
+        ],
+    },
+    {
+        id: 'runtime',
+        name: '运行时版本',
+        group: '运维',
+        desc: 'Node、Python、Java、Go、PHP 版本',
+        commands: [
+            'node -v',
+            'npm -v',
+            'npm run *',
+            'python3 --version',
+            'pip3 --version',
+            'java -version',
+            'go version',
+            'php -v',
+            'ruby -v',
+            'docker --version',
+        ],
+    },
+    {
+        id: 'db',
+        name: '数据库只读',
+        group: '运维',
+        desc: 'Redis/MySQL/PostgreSQL 健康检查',
+        commands: [
+            'redis-cli ping',
+            'redis-cli info',
+            'redis-cli info *',
+            'redis-cli dbsize',
+            'pg_isready',
+            'psql -l',
+            'mysqladmin status',
+            'mysqladmin ping',
+        ],
+    },
+    {
+        id: 'web',
+        name: 'Web 服务',
+        group: '运维',
+        desc: 'Nginx/Apache/PM2 状态与重载',
+        risk: '包含 reload/restart，会重载服务',
+        commands: [
+            'nginx -t',
+            'nginx -v',
+            'systemctl status nginx',
+            'systemctl reload nginx',
+            'apachectl configtest',
+            'pm2 list',
+            'pm2 status',
+            'pm2 logs --nostream *',
+            'pm2 restart *',
+        ],
+    },
 ];
 const USER_SUGGESTIONS = ['root', 'ubuntu', 'deploy', 'admin', 'ec2-user', 'centos', 'opc', 'git'];
 const ROOT_PRESETS = ['/srv/app', '/var/www', '/home', '/opt', '/tmp'];
-const READ_ONLY_TEMPLATE = [
-    'uptime',
-    'df -h',
-    'df -i',
-    'free -m',
-    'whoami',
-    'id',
-    'uname -a',
-    'hostname',
-    'cat /etc/os-release',
-    'ls *',
-    'ls -la *',
-    'pwd',
-    'ps aux',
-    'systemctl status *',
-    'systemctl is-active *',
-    'journalctl -n * -u *',
-];
 /**
  * Independent management surface for the bridge, registered as a Tabby settings
  * tab. All privileged actions go through BridgeService, which audits them.
@@ -21395,7 +21652,13 @@ let AgentBridgeSettingsTabComponent = class AgentBridgeSettingsTabComponent exte
         this.auditEntries = [];
         this.expandedSeq = null;
         this.auditFilter = { agentId: '', tool: '', decision: '' };
-        this.auditStats = { entries: 0, segments: 0, bytes: 0, dir: '' };
+        this.auditPage = 0;
+        this.auditPageSize = 50;
+        this.auditStats = { entries: 0, segments: 0, bytes: 0, outputs: 0, outputBytes: 0, dir: '' };
+        this.outputTexts = {};
+        this.loadingOutput = null;
+        this.templatePanelOpen = false;
+        this.selectedTemplates = [];
         this.verifyResult = null;
         this.message = '';
         this.messageType = 'ok';
@@ -21474,8 +21737,38 @@ let AgentBridgeSettingsTabComponent = class AgentBridgeSettingsTabComponent exte
     get selectedAgent() {
         return this.agents.find(a => a.id === this.selectedAgentId) ?? null;
     }
-    get expandedEntry() {
-        return this.auditEntries.find(e => e.seq === this.expandedSeq) ?? null;
+    get auditPageCount() {
+        return Math.max(1, Math.ceil(this.auditEntries.length / this.auditPageSize));
+    }
+    get auditPageEntries() {
+        const start = this.auditPage * this.auditPageSize;
+        return this.auditEntries.slice(start, start + this.auditPageSize);
+    }
+    get execTemplates() {
+        return exports.EXEC_TEMPLATES;
+    }
+    get allowCount() {
+        return this.lines(this.edit?.allow ?? '').length;
+    }
+    /** How many rules the selected templates would add (deduplicated). */
+    get templateAddCount() {
+        if (!this.edit) {
+            return 0;
+        }
+        const existing = new Set(this.lines(this.edit.allow));
+        let count = 0;
+        for (const t of exports.EXEC_TEMPLATES) {
+            if (!this.selectedTemplates.includes(t.id)) {
+                continue;
+            }
+            for (const cmd of t.commands) {
+                if (!existing.has(cmd)) {
+                    existing.add(cmd);
+                    count++;
+                }
+            }
+        }
+        return count;
     }
     async loadAll() {
         this.servers = this.bridge.store.servers();
@@ -21956,6 +22249,8 @@ let AgentBridgeSettingsTabComponent = class AgentBridgeSettingsTabComponent exte
         }, 80);
     }
     loadEdit(grant) {
+        this.templatePanelOpen = false;
+        this.selectedTemplates = [];
         this.edit = {
             execMode: grant.exec.mode,
             allow: (grant.exec.allow ?? []).join('\n'),
@@ -22009,17 +22304,50 @@ let AgentBridgeSettingsTabComponent = class AgentBridgeSettingsTabComponent exte
         };
         return icons[d.id] ?? 'fa-plug';
     }
-    applyExecPreset(event) {
-        const value = event?.target?.value;
-        if (!value) {
+    toggleTemplate(id) {
+        const idx = this.selectedTemplates.indexOf(id);
+        if (idx >= 0) {
+            this.selectedTemplates = this.selectedTemplates.filter(x => x !== id);
+        }
+        else {
+            this.selectedTemplates = [...this.selectedTemplates, id];
+        }
+        this.render();
+    }
+    selectAllTemplates() {
+        this.selectedTemplates = exports.EXEC_TEMPLATES.map(t => t.id);
+        this.render();
+    }
+    /** Merge (never replace) the selected presets into the allowlist. */
+    applySelectedTemplates() {
+        if (!this.edit) {
             return;
         }
-        this.edit.allow = (value === 'status' ? STATUS_TEMPLATE : READ_ONLY_TEMPLATE).join('\n');
-        this.edit.execMode = 'allowlist';
-        if (event.target) {
-            event.target.value = '';
+        const current = this.lines(this.edit.allow);
+        const existing = new Set(current);
+        let added = 0;
+        const names = [];
+        for (const t of exports.EXEC_TEMPLATES) {
+            if (!this.selectedTemplates.includes(t.id)) {
+                continue;
+            }
+            names.push(t.name);
+            for (const cmd of t.commands) {
+                if (!existing.has(cmd)) {
+                    existing.add(cmd);
+                    current.push(cmd);
+                    added++;
+                }
+            }
         }
-        this.toast(value === 'status' ? '已套用仅状态检查模板' : '已套用只读运维模板');
+        this.edit.allow = current.join('\n');
+        this.edit.execMode = 'allowlist';
+        this.selectedTemplates = [];
+        this.templatePanelOpen = false;
+        this.toast(added
+            ? `已套用 ${names.join('、')}，新增 ${added} 条规则（共 ${current.length} 条）`
+            : `所选模板的命令已全部存在（共 ${current.length} 条）`);
+        this.render();
     }
     addRoot(kind, event) {
         const value = event?.target?.value;
@@ -22081,11 +22409,6 @@ let AgentBridgeSettingsTabComponent = class AgentBridgeSettingsTabComponent exte
             BRIDGE_MISSING: '桥接脚本缺失',
         };
         return code ? (labels[code] ?? code) : '';
-    }
-    applyReadOnlyTemplate() {
-        this.edit.allow = READ_ONLY_TEMPLATE.join('\n');
-        this.edit.execMode = 'allowlist';
-        this.toast('已套用只读命令模板，请按需调整');
     }
     mbToBytes(value, fallbackMB) {
         if (value === 0 || value === '0') {
@@ -22215,15 +22538,72 @@ let AgentBridgeSettingsTabComponent = class AgentBridgeSettingsTabComponent exte
         if (this.auditFilter.decision) {
             filter.decision = this.auditFilter.decision;
         }
-        this.auditEntries = this.bridge.recentAudit(300, filter);
+        // Load a deeper window so pagination is meaningful; the table only renders
+        // one page at a time.
+        this.auditEntries = this.bridge.recentAudit(2000, filter);
         this.auditStats = this.bridge.audit.status();
+        this.auditPage = 0;
+        this.outputTexts = {};
+        this.render();
     }
     verifyAudit() {
         this.verifyResult = this.bridge.verifyAudit();
         this.auditStats = this.bridge.audit.status();
     }
     toggleAudit(e) {
-        this.expandedSeq = this.expandedSeq === e.seq ? null : e.seq;
+        const opening = this.expandedSeq !== e.seq;
+        this.expandedSeq = opening ? e.seq : null;
+        this.render();
+        if (opening) {
+            // Keep the detail visible when the row sits at the bottom of the viewport.
+            setTimeout(() => {
+                try {
+                    ;
+                    document.querySelector('tr.ab-detail-row')
+                        ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                }
+                catch { }
+            }, 60);
+        }
+    }
+    changeAuditPageSize() {
+        this.auditPage = 0;
+        this.render();
+    }
+    prevAuditPage() {
+        this.auditPage = Math.max(0, this.auditPage - 1);
+        this.render();
+    }
+    nextAuditPage() {
+        this.auditPage = Math.min(this.auditPageCount - 1, this.auditPage + 1);
+        this.render();
+    }
+    /**
+     * Decrypt (or hide) the stored output for one record. The backend verifies the
+     * blob hash against the audit chain and records the reveal itself.
+     */
+    revealOutput(e) {
+        if (this.outputTexts[e.seq]) {
+            const next = { ...this.outputTexts };
+            delete next[e.seq];
+            this.outputTexts = next;
+            this.render();
+            return;
+        }
+        this.loadingOutput = e.seq;
+        this.render();
+        try {
+            const result = this.bridge.readAuditOutput(e.seq);
+            this.outputTexts = { ...this.outputTexts, [e.seq]: result };
+            this.auditStats = this.bridge.audit.status();
+        }
+        catch (err) {
+            this.outputTexts = { ...this.outputTexts, [e.seq]: { error: err?.message ?? String(err) } };
+        }
+        finally {
+            this.loadingOutput = null;
+            this.render();
+        }
     }
     auditParamsText(e) {
         try {
@@ -22268,6 +22648,7 @@ let AgentBridgeSettingsTabComponent = class AgentBridgeSettingsTabComponent exte
             const dir = this.bridge.archiveAudit();
             this.expandedSeq = null;
             this.verifyResult = null;
+            this.outputTexts = {};
             this.loadAudit();
             this.toast('已归档到 ' + dir);
         }
@@ -22566,13 +22947,39 @@ exports.AgentBridgeSettingsTabComponent = AgentBridgeSettingsTabComponent = __de
                                     <option value="any">任意命令（高风险）</option>
                                 </select>
                             </div>
-                            <div class="ab-form-row" *ngIf="edit.execMode === 'allowlist'">
-                                <label title="把常用只读命令填入允许列表，可继续手工增减">模板</label>
-                                <select class="form-select form-select-sm" (change)="applyExecPreset($event)" title="把常用只读命令填入允许列表，可继续手工增减">
-                                    <option value="">选择预置规则…</option>
-                                    <option value="readonly">只读运维（16 条）</option>
-                                    <option value="status">仅状态检查（8 条）</option>
-                                </select>
+                            <div class="ab-form-row ab-tpl-row" *ngIf="edit.execMode === 'allowlist'">
+                                <label title="可多选；套用后把所选模板的命令合并进允许列表，不会删除已有规则">模板</label>
+                                <div class="ab-tpl">
+                                    <button class="btn btn-sm btn-secondary" (click)="templatePanelOpen = !templatePanelOpen" title="可多选，套用后合并到允许列表">
+                                        <i class="fas fa-layer-group"></i> 选择模板
+                                        <span class="ab-muted" *ngIf="selectedTemplates.length">已选 {{ selectedTemplates.length }}</span>
+                                        <i class="fas" [ngClass]="templatePanelOpen ? 'fa-chevron-up' : 'fa-chevron-down'"></i>
+                                    </button>
+                                    <div class="ab-tpl-panel" *ngIf="templatePanelOpen">
+                                        <div class="ab-tpl-head">
+                                            <span class="ab-muted ab-small">可多选，套用后合并进允许列表（不覆盖已有规则）</span>
+                                            <div class="ab-row">
+                                                <button class="btn btn-sm btn-link p-0" (click)="selectAllTemplates()">全选</button>
+                                                <button class="btn btn-sm btn-link p-0" (click)="selectedTemplates = []">清空</button>
+                                            </div>
+                                        </div>
+                                        <div class="ab-tpl-grid">
+                                            <label class="ab-tpl-item" *ngFor="let t of execTemplates" [class.ab-tpl-on]="selectedTemplates.includes(t.id)" [title]="t.desc + (t.risk ? ' · ' + t.risk : '')">
+                                                <input type="checkbox" [checked]="selectedTemplates.includes(t.id)" (change)="toggleTemplate(t.id)" />
+                                                <span class="ab-tpl-text">
+                                                    <span class="ab-tpl-name">{{ t.name }} <span class="ab-pill muted">{{ t.commands.length }} 条</span></span>
+                                                    <span class="ab-muted ab-small">{{ t.desc }}</span>
+                                                    <span class="ab-tpl-risk" *ngIf="t.risk"><i class="fas fa-exclamation-triangle"></i> {{ t.risk }}</span>
+                                                </span>
+                                            </label>
+                                        </div>
+                                        <div class="ab-tpl-actions">
+                                            <span class="ab-muted ab-small">将新增 {{ templateAddCount }} 条</span>
+                                            <button class="btn btn-sm btn-secondary" (click)="templatePanelOpen = false">取消</button>
+                                            <button class="btn btn-sm btn-primary" (click)="applySelectedTemplates()" [disabled]="!selectedTemplates.length">套用所选（{{ selectedTemplates.length }}）</button>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
                             <div class="ab-form-row" *ngIf="edit.execMode !== 'none'">
                                 <label title="单次命令最长运行时间，超时后关闭 SSH 通道">超时</label>
@@ -22593,7 +23000,7 @@ exports.AgentBridgeSettingsTabComponent = AgentBridgeSettingsTabComponent = __de
                                 </select>
                             </div>
                             <div class="ab-field" *ngIf="edit.execMode === 'allowlist'">
-                                <label title="每行一条；* 匹配任意字符，? 匹配单个字符；命令按 ; && || | 分段逐段匹配；白名单模式还会拒绝命令替换与重定向">允许命令（每行一条，支持 * 和 ?）</label>
+                                <label title="每行一条；* 匹配任意字符，? 匹配单个字符；命令按 ; && || | 分段逐段匹配；白名单模式还会拒绝命令替换与重定向">允许命令（{{ allowCount }} 条，每行一条，支持 * 和 ?）</label>
                                 <textarea class="form-control ab-mono" rows="4" [(ngModel)]="edit.allow" title="每行一条；* 匹配任意字符，? 匹配单个字符；命令按 ; && || | 分段逐段匹配；白名单模式还会拒绝命令替换与重定向"></textarea>
                             </div>
                             <div class="ab-warn" *ngIf="edit.execMode === 'any'">
@@ -22797,6 +23204,7 @@ exports.AgentBridgeSettingsTabComponent = AgentBridgeSettingsTabComponent = __de
                 <span>记录 {{ auditStats.entries }} 条</span>
                 <span>分段 {{ auditStats.segments }}</span>
                 <span>大小 {{ fmtBytes(auditStats.bytes) }}</span>
+                <span *ngIf="auditStats.outputs">输出 {{ auditStats.outputs }} 份 / {{ fmtBytes(auditStats.outputBytes) }}</span>
                 <span class="ab-mono ab-small">{{ auditStats.dir }}</span>
             </div>
             <div class="ab-verify" *ngIf="verifyResult" [class.ok]="verifyResult.ok" [class.err]="!verifyResult.ok">
@@ -22817,33 +23225,82 @@ exports.AgentBridgeSettingsTabComponent = AgentBridgeSettingsTabComponent = __de
                     <option value="error">错误</option>
                 </select>
             </div>
-            <table class="ab-table ab-audit-table">
-                <thead><tr><th>时间</th><th>Agent</th><th>操作</th><th>服务器</th><th>结果</th><th>耗时</th><th></th></tr></thead>
-                <tbody>
-                    <tr *ngFor="let e of auditEntries" (click)="toggleAudit(e)" class="ab-clickable">
-                        <td class="ab-nowrap">{{ fmtTime(e.ts) }}</td>
-                        <td>{{ e.agentName || e.agentId }}</td>
-                        <td class="ab-mono">{{ e.tool }}</td>
-                        <td class="ab-small">{{ serverName(e.serverId) }}</td>
-                        <td><span class="ab-pill" [ngClass]="e.decision === 'allow' ? 'ok' : (e.decision === 'deny' ? 'warn' : 'err')">{{ e.decision }}</span></td>
-                        <td class="ab-nowrap">{{ e.durationMs || 0 }} ms</td>
-                        <td><i class="fas" [ngClass]="expandedSeq === e.seq ? 'fa-chevron-up' : 'fa-chevron-down'"></i></td>
-                    </tr>
-                </tbody>
-            </table>
+            <div class="ab-table-wrap">
+                <table class="ab-table ab-audit-table">
+                    <thead>
+                        <tr>
+                            <th class="ab-col-seq">#</th>
+                            <th>时间</th>
+                            <th>Agent</th>
+                            <th>操作</th>
+                            <th>服务器</th>
+                            <th>结果</th>
+                            <th>耗时</th>
+                            <th class="ab-col-toggle"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <ng-container *ngFor="let e of auditPageEntries">
+                            <tr (click)="toggleAudit(e)" class="ab-clickable" [class.ab-row-open]="expandedSeq === e.seq">
+                                <td class="ab-col-seq">{{ e.seq }}</td>
+                                <td class="ab-nowrap">{{ fmtTime(e.ts) }}</td>
+                                <td>{{ e.agentName || e.agentId }}</td>
+                                <td class="ab-mono">{{ e.tool }}</td>
+                                <td class="ab-small">{{ serverName(e.serverId) }}</td>
+                                <td><span class="ab-pill" [ngClass]="e.decision === 'allow' ? 'ok' : (e.decision === 'deny' ? 'warn' : 'err')">{{ e.decision }}</span></td>
+                                <td class="ab-nowrap">{{ e.durationMs || 0 }} ms</td>
+                                <td class="ab-col-toggle"><i class="fas" [ngClass]="expandedSeq === e.seq ? 'fa-chevron-up' : 'fa-chevron-down'"></i></td>
+                            </tr>
+                            <tr class="ab-detail-row" *ngIf="expandedSeq === e.seq">
+                                <td colspan="8" (click)="$event.stopPropagation()">
+                                    <div class="ab-audit-detail">
+                                        <div class="ab-audit-detail-head">
+                                            <b>#{{ e.seq }}</b>
+                                            <span class="ab-mono ab-small">{{ e.requestId }}</span>
+                                            <span class="ab-muted" *ngIf="e.errorCode">{{ e.errorCode }} · {{ e.reason }}</span>
+                                        </div>
+                                        <div class="ab-detail-grid">
+                                            <div><div class="ab-field-label">参数（已脱敏）</div><pre class="ab-pre">{{ auditParamsText(e) }}</pre></div>
+                                            <div><div class="ab-field-label">结果摘要</div><pre class="ab-pre">{{ auditResultText(e) }}</pre></div>
+                                        </div>
+                                        <div class="ab-output-block">
+                                            <div class="ab-output-head">
+                                                <button class="btn btn-sm btn-secondary" *ngIf="e.output" (click)="revealOutput(e)" [disabled]="loadingOutput === e.seq">
+                                                    <i class="fas" [ngClass]="outputTexts[e.seq] ? 'fa-eye-slash' : 'fa-lock-open'"></i>
+                                                    {{ loadingOutput === e.seq ? '解密中…' : (outputTexts[e.seq] ? '收起输出' : '解密查看输出') }}
+                                                </button>
+                                                <span class="ab-muted ab-small" *ngIf="e.output">
+                                                    {{ fmtBytes(e.output.bytes) }}<span *ngIf="e.output.truncated"> · 已截断，仅保存前 {{ fmtBytes(e.output.storedBytes) }}</span>
+                                                    · AES-256-GCM 加密存储
+                                                </span>
+                                                <span class="ab-muted ab-small" *ngIf="!e.output && e.tool === 'ssh_exec'">该记录没有保存输出（0.1.5 之前的记录不含输出）</span>
+                                                <button class="btn btn-sm btn-link p-0 ab-output-copy" *ngIf="outputTexts[e.seq]?.text" (click)="copy(outputTexts[e.seq].text)">复制</button>
+                                            </div>
+                                            <pre class="ab-output" *ngIf="outputTexts[e.seq]">{{ outputTexts[e.seq].error ? outputTexts[e.seq].error : outputTexts[e.seq].text }}</pre>
+                                        </div>
+                                        <div class="ab-hash">
+                                            <span class="ab-mono ab-small ab-break">prev {{ e.prevHash }}</span>
+                                            <span class="ab-mono ab-small ab-break">hash {{ e.hash }}</span>
+                                            <span class="ab-mono ab-small ab-break" *ngIf="e.output">output sha256 {{ e.output.sha256 }}</span>
+                                        </div>
+                                    </div>
+                                </td>
+                            </tr>
+                        </ng-container>
+                    </tbody>
+                </table>
+            </div>
             <div class="ab-empty" *ngIf="!auditEntries.length">暂无审计记录。</div>
-            <div class="ab-audit-detail" *ngIf="expandedEntry">
-                <div class="ab-audit-detail-head">
-                    <b>#{{ expandedEntry.seq }}</b>
-                    <span class="ab-mono ab-small">{{ expandedEntry.requestId }}</span>
-                    <span class="ab-muted" *ngIf="expandedEntry.errorCode">{{ expandedEntry.errorCode }} · {{ expandedEntry.reason }}</span>
-                </div>
-                <div class="ab-grid-2">
-                    <div><div class="ab-field-label">参数（已脱敏）</div><pre>{{ auditParamsText(expandedEntry) }}</pre></div>
-                    <div><div class="ab-field-label">结果</div><pre>{{ auditResultText(expandedEntry) }}</pre></div>
-                </div>
-                <div class="ab-mono ab-small ab-break">prev {{ expandedEntry.prevHash }}</div>
-                <div class="ab-mono ab-small ab-break">hash {{ expandedEntry.hash }}</div>
+            <div class="ab-pager" *ngIf="auditEntries.length">
+                <span class="ab-muted ab-small">共 {{ auditEntries.length }} 条 · 第 {{ auditPage + 1 }} / {{ auditPageCount }} 页</span>
+                <select class="form-select form-select-sm" [(ngModel)]="auditPageSize" (change)="changeAuditPageSize()" title="每页显示的审计记录数">
+                    <option [ngValue]="50">50 条/页</option>
+                    <option [ngValue]="100">100 条/页</option>
+                    <option [ngValue]="200">200 条/页</option>
+                    <option [ngValue]="500">500 条/页</option>
+                </select>
+                <button class="btn btn-sm btn-secondary" (click)="prevAuditPage()" [disabled]="auditPage === 0" title="上一页">上一页</button>
+                <button class="btn btn-sm btn-secondary" (click)="nextAuditPage()" [disabled]="auditPage >= auditPageCount - 1" title="下一页">下一页</button>
             </div>
         </div>
     </section>
@@ -22874,7 +23331,7 @@ exports.AgentBridgeSettingsTabComponent = AgentBridgeSettingsTabComponent = __de
                 <li><i class="fas fa-check"></i> SSH 密码/私钥口令从 Tabby Vault 或系统钥匙串按调用读取。</li>
                 <li><i class="fas fa-check"></i> 桥接存储仅包含策略、授权、令牌哈希和主机指纹。</li>
                 <li><i class="fas fa-check"></i> 每 Agent 令牌文件权限 0600，目录 0700（Windows 继承用户配置目录 ACL）。</li>
-                <li><i class="fas fa-check"></i> 审计记录不保存命令输出、文件内容或任何凭据；命令本身会脱敏后保存。</li>
+                <li><i class="fas fa-check"></i> 命令输出以 AES-256-GCM 加密保存在 <code>audit/output</code>，密钥 0600 单独存放、不随导出包提供；查看需在审计页手动解密，且该动作本身也会被记录。文件内容与凭据不写入审计。</li>
             </ul>
             <div class="ab-row">
                 <button class="btn btn-sm btn-secondary" (click)="openDataDir()">打开数据目录</button>
@@ -23132,6 +23589,57 @@ exports.AgentBridgeSettingsTabComponent = AgentBridgeSettingsTabComponent = __de
 .ab-policy-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .mt-1 { margin-top: 4px; }
 .ab-left { text-align: left; font-size: 11px; padding: 0; }
+/* --- audit table v2: seq column, inline detail, pager --- */
+.ab-table-wrap { width: 100%; overflow-x: auto; }
+.ab-col-seq { width: 54px; color: var(--theme-fg-more); font-variant-numeric: tabular-nums; }
+.ab-col-toggle { width: 28px; text-align: right; color: var(--theme-fg-more); }
+.ab-audit-table tbody tr.ab-clickable:hover { background: rgba(255,255,255,.035); }
+.ab-audit-table tbody tr.ab-row-open { background: rgba(255,255,255,.055); }
+.ab-detail-row > td { padding: 0 8px 10px !important; background: rgba(0,0,0,.14); border-bottom: 1px solid var(--theme-secondary); }
+.ab-detail-row .ab-audit-detail { margin-top: 0; border-top: 0; border-radius: 0 0 8px 8px; background: transparent; }
+.ab-detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+.ab-detail-grid pre { margin: 0; }
+.ab-output-block { margin-top: 8px; border-top: 1px dashed var(--theme-secondary); padding-top: 8px; }
+.ab-output-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ab-output-head .btn { white-space: nowrap; }
+.ab-output-copy { margin-left: auto; }
+.ab-output {
+    margin: 7px 0 0;
+    padding: 8px 10px;
+    background: var(--theme-bg);
+    border: 1px solid var(--theme-secondary);
+    border-radius: 6px;
+    font-family: var(--theme-font-family-mono, monospace);
+    font-size: 11px;
+    line-height: 1.5;
+    max-height: 360px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.ab-hash { display: flex; flex-direction: column; gap: 2px; margin-top: 7px; opacity: .7; }
+.ab-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.ab-pager .form-select { width: auto; height: 28px; padding: 1px 24px 1px 8px; font-size: 12px; }
+.ab-pager span { margin-right: auto; }
+
+/* --- multi-select template picker --- */
+.ab-tpl-row { align-items: flex-start; }
+.ab-tpl { flex: 1 1 100%; min-width: 0; }
+.ab-tpl > .btn { display: inline-flex; align-items: center; gap: 6px; }
+.ab-tpl-panel { margin-top: 6px; border: 1px solid var(--theme-secondary); border-radius: 8px; padding: 8px 9px; background: rgba(0,0,0,.1); }
+.ab-tpl-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }
+.ab-tpl-head .ab-row { gap: 10px; }
+.ab-tpl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(232px, 1fr)); gap: 4px; max-height: 268px; overflow-y: auto; }
+.ab-tpl-item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border: 1px solid transparent; border-radius: 6px; cursor: pointer; margin: 0; }
+.ab-tpl-item:hover { background: rgba(255,255,255,.04); }
+.ab-tpl-item.ab-tpl-on { border-color: var(--theme-primary); background: rgba(255,255,255,.05); }
+.ab-tpl-item input[type="checkbox"] { margin-top: 1px; }
+.ab-tpl-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ab-tpl-name { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
+.ab-tpl-risk { color: #d9a441; font-size: 11px; }
+.ab-tpl-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.ab-tpl-actions > span { margin-right: auto; }
+
 @media (max-width: 1000px) {
     .ab-split { grid-template-columns: 1fr; }
     .ab-agent-list { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -23183,6 +23691,31 @@ exports.AgentBridgeSettingsTabProvider = AgentBridgeSettingsTabProvider;
 exports.AgentBridgeSettingsTabProvider = AgentBridgeSettingsTabProvider = __decorate([
     (0, core_1.Injectable)()
 ], AgentBridgeSettingsTabProvider);
+
+
+/***/ },
+
+/***/ 7033
+(__unused_webpack_module, exports) {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.BridgeError = void 0;
+/**
+ * Shared typed error. `code` is a stable machine-readable identifier that the
+ * UI maps to a human-readable label; `message` is safe to show to the user and
+ * to the calling agent.
+ */
+class BridgeError extends Error {
+    constructor(code, message, detail) {
+        super(message);
+        this.code = code;
+        this.detail = detail;
+        this.name = 'BridgeError';
+    }
+}
+exports.BridgeError = BridgeError;
 
 
 /***/ },
@@ -23325,12 +23858,15 @@ var __importStar = (this && this.__importStar) || (function () {
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var AuditService_1;
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.AuditService = void 0;
+const crypto = __importStar(__webpack_require__(6982));
 const fs = __importStar(__webpack_require__(9896));
 const path = __importStar(__webpack_require__(6928));
 const core_1 = __webpack_require__(976);
 const tabby_core_1 = __webpack_require__(7414);
+const errors_1 = __webpack_require__(7033);
 const utils_1 = __webpack_require__(205);
 const GENESIS_HASH = '0'.repeat(64);
 /**
@@ -23340,13 +23876,15 @@ const GENESIS_HASH = '0'.repeat(64);
  * reordering breaks verification. Segments rotate by size while keeping the chain
  * continuous across files.
  */
-let AuditService = class AuditService {
+let AuditService = AuditService_1 = class AuditService {
     constructor(log) {
         this.dir = '';
         this.state = { segment: 1, seq: 0, lastHash: GENESIS_HASH, segmentBytes: 0, totalEntries: 0 };
         this.maxBytes = 5 * 1024 * 1024;
         this.initialized = false;
         this.writeError = null;
+        /** AES-256-GCM key for command-output blobs, stored 0600 next to the log. */
+        this.outputKey = null;
         this.logger = log.create('agentBridge.audit');
     }
     init(dataDir, maxBytes) {
@@ -23499,6 +24037,131 @@ let AuditService = class AuditService {
             params: details,
         });
     }
+    get outputDir() {
+        return path.join(this.dir, 'output');
+    }
+    ensureOutputKey() {
+        if (this.outputKey) {
+            return this.outputKey;
+        }
+        const keyPath = path.join(this.dir, 'output.key');
+        try {
+            const existing = fs.readFileSync(keyPath);
+            if (existing.length === 32) {
+                this.outputKey = existing;
+                return existing;
+            }
+        }
+        catch { }
+        const key = crypto.randomBytes(32);
+        (0, utils_1.ensureDirSecure)(this.dir);
+        const tmp = `${keyPath}.tmp-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
+        fs.writeFileSync(tmp, key, { mode: 0o600 });
+        try {
+            fs.chmodSync(tmp, 0o600);
+        }
+        catch { }
+        fs.renameSync(tmp, keyPath);
+        this.outputKey = key;
+        return key;
+    }
+    /**
+     * Encrypt a command's output at rest. Only metadata (size, sha256, truncation)
+     * goes into the hash-chained record, keeping the JSONL compact while still
+     * binding the blob to the chain.
+     */
+    captureOutput(text, capBytes = AuditService_1.OUTPUT_CAP) {
+        if (!this.initialized || typeof text !== 'string') {
+            return undefined;
+        }
+        try {
+            const raw = Buffer.from(text, 'utf8');
+            const truncated = raw.length > capBytes;
+            const stored = truncated ? raw.subarray(0, capBytes) : raw;
+            const sha256 = crypto.createHash('sha256').update(stored).digest('hex');
+            const iv = crypto.randomBytes(12);
+            const cipher = crypto.createCipheriv('aes-256-gcm', this.ensureOutputKey(), iv);
+            const encrypted = Buffer.concat([cipher.update(stored), cipher.final()]);
+            const tag = cipher.getAuthTag();
+            const ref = `out-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}.enc`;
+            (0, utils_1.ensureDirSecure)(this.outputDir);
+            const file = path.join(this.outputDir, ref);
+            const tmp = `${file}.tmp`;
+            fs.writeFileSync(tmp, Buffer.concat([Buffer.from('ABO1'), iv, tag, encrypted]), { mode: 0o600 });
+            try {
+                fs.chmodSync(tmp, 0o600);
+            }
+            catch { }
+            fs.renameSync(tmp, file);
+            return { ref, bytes: raw.length, storedBytes: stored.length, sha256, truncated };
+        }
+        catch (e) {
+            this.logger.warn('Unable to store audit output:', e?.message ?? e);
+            return undefined;
+        }
+    }
+    /** Decrypt and integrity-check a stored output blob. */
+    readOutput(output) {
+        const file = path.join(this.outputDir, path.basename(output.ref));
+        let payload;
+        try {
+            payload = fs.readFileSync(file);
+        }
+        catch {
+            throw new errors_1.BridgeError('OUTPUT_MISSING', '指令输出文件不存在或已被归档删除');
+        }
+        if (payload.length < 32 || payload.subarray(0, 4).toString() !== 'ABO1') {
+            throw new errors_1.BridgeError('OUTPUT_TAMPERED', '输出文件格式不正确，可能已被替换');
+        }
+        const iv = payload.subarray(4, 16);
+        const tag = payload.subarray(16, 32);
+        const encrypted = payload.subarray(32);
+        let plain;
+        try {
+            const decipher = crypto.createDecipheriv('aes-256-gcm', this.ensureOutputKey(), iv);
+            decipher.setAuthTag(tag);
+            plain = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+        }
+        catch {
+            throw new errors_1.BridgeError('OUTPUT_TAMPERED', '输出解密失败：密钥不匹配或内容被篡改');
+        }
+        const sha256 = crypto.createHash('sha256').update(plain).digest('hex');
+        if (sha256 !== output.sha256 || plain.length !== output.storedBytes) {
+            throw new errors_1.BridgeError('OUTPUT_TAMPERED', '输出内容与审计记录中的哈希不一致');
+        }
+        return {
+            text: plain.toString('utf8'),
+            bytes: output.bytes,
+            storedBytes: plain.length,
+            truncated: output.truncated,
+            sha256,
+        };
+    }
+    /** Locate a record by sequence number without loading the whole log. */
+    findEntry(seq) {
+        for (const file of this.segmentFiles().reverse()) {
+            let lines;
+            try {
+                lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+            }
+            catch {
+                continue;
+            }
+            for (let i = lines.length - 1; i >= 0; i--) {
+                try {
+                    const entry = JSON.parse(lines[i]);
+                    if (entry.seq === seq) {
+                        return entry;
+                    }
+                    if (entry.seq < seq) {
+                        return null;
+                    }
+                }
+                catch { }
+            }
+        }
+        return null;
+    }
     readRecent(limit = 200, filter) {
         const files = this.segmentFiles().reverse();
         const out = [];
@@ -23596,11 +24259,21 @@ let AuditService = class AuditService {
         for (const file of this.segmentFiles()) {
             fs.copyFileSync(file, path.join(bundle, path.basename(file)));
         }
+        // Output blobs stay encrypted; the key is deliberately not exported.
+        if (fs.existsSync(this.outputDir)) {
+            const outCopy = path.join(bundle, 'output');
+            (0, utils_1.ensureDirSecure)(outCopy);
+            for (const name of fs.readdirSync(this.outputDir)) {
+                if (name.endsWith('.enc')) {
+                    fs.copyFileSync(path.join(this.outputDir, name), path.join(outCopy, name));
+                }
+            }
+        }
         const report = {
             exportedAt: new Date().toISOString(),
             verification: this.verify(),
             head: this.state,
-            note: 'Each line is a JSON audit record. Verify the hash chain from the first record with prevHash = 64 zeros.',
+            note: 'Each line is a JSON audit record. Verify the hash chain from the first record with prevHash = 64 zeros. output/*.enc are AES-256-GCM blobs; the key is not included in this export.',
         };
         (0, utils_1.writeJsonAtomic)(path.join(bundle, 'verification.json'), report);
         return bundle;
@@ -23613,6 +24286,12 @@ let AuditService = class AuditService {
         for (const file of this.segmentFiles()) {
             fs.renameSync(file, path.join(archive, path.basename(file)));
         }
+        try {
+            if (fs.existsSync(this.outputDir)) {
+                fs.renameSync(this.outputDir, path.join(archive, 'output'));
+            }
+        }
+        catch { }
         try {
             fs.renameSync(this.statePath, path.join(archive, 'state.json'));
         }
@@ -23631,6 +24310,21 @@ let AuditService = class AuditService {
         return archive;
     }
     status() {
+        let outputs = 0;
+        let outputBytes = 0;
+        try {
+            for (const name of fs.readdirSync(this.outputDir)) {
+                if (!name.endsWith('.enc')) {
+                    continue;
+                }
+                outputs++;
+                try {
+                    outputBytes += fs.statSync(path.join(this.outputDir, name)).size;
+                }
+                catch { }
+            }
+        }
+        catch { }
         return {
             dir: this.dir,
             entries: this.state.totalEntries,
@@ -23643,12 +24337,16 @@ let AuditService = class AuditService {
                     return sum;
                 }
             }, 0),
+            outputs,
+            outputBytes,
             writeError: this.writeError,
         };
     }
 };
 exports.AuditService = AuditService;
-exports.AuditService = AuditService = __decorate([
+/** Plaintext kept per record; larger output is truncated and flagged. */
+AuditService.OUTPUT_CAP = 1024 * 1024;
+exports.AuditService = AuditService = AuditService_1 = __decorate([
     (0, core_1.Injectable)({ providedIn: 'root' }),
     __metadata("design:paramtypes", [tabby_core_1.LogService])
 ], AuditService);
@@ -23940,6 +24638,22 @@ let BridgeService = class BridgeService {
     }
     recentAudit(limit, filter) {
         return this.audit.readRecent(limit, filter);
+    }
+    /**
+     * Decrypt a stored command transcript on demand. Viewing is itself audited,
+     * and the blob hash is checked against the record before returning anything.
+     */
+    readAuditOutput(seq) {
+        const entry = this.audit.findEntry(seq);
+        if (!entry) {
+            throw new ssh_service_1.BridgeError('AUDIT_NOT_FOUND', `未找到第 ${seq} 条审计记录`);
+        }
+        if (!entry.output) {
+            throw new ssh_service_1.BridgeError('NO_OUTPUT', '该记录没有保存输出（只有 ssh_exec 会保存，且需 0.1.5 及以上版本）');
+        }
+        const result = this.audit.readOutput(entry.output);
+        this.audit.logAdmin('audit.output_view', { seq, bytes: result.storedBytes, truncated: result.truncated });
+        return result;
     }
     verifyAudit() {
         return this.audit.verify();
@@ -25367,6 +26081,7 @@ let McpService = class McpService {
             release = this.policy.acquireSlot();
             let text;
             let summary = {};
+            let outputRef;
             switch (name) {
                 case 'list_servers': {
                     const servers = this.store.servers().filter(s => this.store.getGrant(agent.id, s.id)?.enabled);
@@ -25403,6 +26118,12 @@ let McpService = class McpService {
                         truncated: result.truncated,
                         timedOut: result.timedOut,
                     };
+                    // Keep the full command transcript (encrypted) so operators can
+                    // inspect what actually ran instead of only byte counts.
+                    const transcript = result.stderr
+                        ? `$ ${args.command}\n${result.stdout}\n--- stderr ---\n${result.stderr}`
+                        : `$ ${args.command}\n${result.stdout}`;
+                    outputRef = this.audit.captureOutput(transcript);
                     text = JSON.stringify({
                         server_id: serverId,
                         exit_code: result.exitCode,
@@ -25508,6 +26229,7 @@ let McpService = class McpService {
                 decision: 'allow',
                 durationMs: Date.now() - started,
                 result: { ...summary, requestId },
+                output: outputRef,
             });
             return {
                 content: [{ type: 'text', text }],
@@ -25867,15 +26589,9 @@ const ssh2_1 = __webpack_require__(7649);
 const credentials_service_1 = __webpack_require__(8482);
 const store_service_1 = __webpack_require__(7021);
 const utils_1 = __webpack_require__(205);
-class BridgeError extends Error {
-    constructor(code, message, detail) {
-        super(message);
-        this.code = code;
-        this.detail = detail;
-        this.name = 'BridgeError';
-    }
-}
-exports.BridgeError = BridgeError;
+const errors_1 = __webpack_require__(7033);
+var errors_2 = __webpack_require__(7033);
+Object.defineProperty(exports, "BridgeError", ({ enumerable: true, get: function () { return errors_2.BridgeError; } }));
 const MAX_JUMP_DEPTH = 3;
 /**
  * SSH/SCP execution against Tabby's existing SSH profiles.
@@ -25908,20 +26624,20 @@ let SshService = class SshService {
     profileOrFail(serverId) {
         const profile = this.store.effectiveProfile(serverId);
         if (!profile) {
-            throw new BridgeError('SERVER_NOT_FOUND', '服务器不存在或已被从 Tabby 中删除');
+            throw new errors_1.BridgeError('SERVER_NOT_FOUND', '服务器不存在或已被从 Tabby 中删除');
         }
         if (!profile.options?.user) {
-            throw new BridgeError('NO_USERNAME', '该服务器在 Tabby 中没有填写登录用户名（Tabby 连接时会弹窗询问），Agent 无法代答。请在“服务器”页为其设置登录用户后重试');
+            throw new errors_1.BridgeError('NO_USERNAME', '该服务器在 Tabby 中没有填写登录用户名（Tabby 连接时会弹窗询问），Agent 无法代答。请在“服务器”页为其设置登录用户后重试');
         }
         return profile;
     }
     assertSupported(profile) {
         const o = profile.options ?? {};
         if (o.proxyCommand) {
-            throw new BridgeError('UNSUPPORTED_PROFILE_FEATURE', '该配置使用了 ProxyCommand，当前桥接不执行本地命令，请改用跳板机或直连');
+            throw new errors_1.BridgeError('UNSUPPORTED_PROFILE_FEATURE', '该配置使用了 ProxyCommand，当前桥接不执行本地命令，请改用跳板机或直连');
         }
         if (o.socksProxyHost || o.httpProxyHost) {
-            throw new BridgeError('UNSUPPORTED_PROFILE_FEATURE', '该配置使用了 SOCKS/HTTP 代理，当前版本暂不支持，请改用跳板机或直连');
+            throw new errors_1.BridgeError('UNSUPPORTED_PROFILE_FEATURE', '该配置使用了 SOCKS/HTTP 代理，当前版本暂不支持，请改用跳板机或直连');
         }
     }
     fingerprintOf(key) {
@@ -25988,7 +26704,7 @@ let SshService = class SshService {
                 config.agent = process.env.SSH_AUTH_SOCK ||
                     (process.platform === 'win32' ? '\\\\.\\pipe\\openssh-ssh-agent' : undefined);
                 if (!config.agent) {
-                    reject(new BridgeError('NO_AGENT', '未检测到 SSH Agent（SSH_AUTH_SOCK 或 OpenSSH 命名管道）'));
+                    reject(new errors_1.BridgeError('NO_AGENT', '未检测到 SSH Agent（SSH_AUTH_SOCK 或 OpenSSH 命名管道）'));
                     return;
                 }
             }
@@ -26004,15 +26720,15 @@ let SshService = class SshService {
                 if (err) {
                     if (this.pendingHostKeys.has(serverId)) {
                         const pending = this.pendingHostKeys.get(serverId);
-                        reject(new BridgeError(pending.mismatch ? 'HOST_KEY_CHANGED' : 'HOST_KEY_UNTRUSTED', pending.mismatch
+                        reject(new errors_1.BridgeError(pending.mismatch ? 'HOST_KEY_CHANGED' : 'HOST_KEY_UNTRUSTED', pending.mismatch
                             ? `主机密钥已变更，可能存在中间人攻击: ${pending.fingerprint}`
                             : `主机密钥未被信任: ${pending.fingerprint}`, pending));
                     }
                     else if (/All configured authentication methods failed/i.test(err.message)) {
-                        reject(new BridgeError('AUTH_FAILED', 'SSH 认证失败：Tabby 中保存的凭据无效或权限不足'));
+                        reject(new errors_1.BridgeError('AUTH_FAILED', 'SSH 认证失败：Tabby 中保存的凭据无效或权限不足'));
                     }
                     else {
-                        reject(new BridgeError('CONNECT_FAILED', err.message));
+                        reject(new errors_1.BridgeError('CONNECT_FAILED', err.message));
                     }
                     try {
                         client.destroy();
@@ -26046,13 +26762,13 @@ let SshService = class SshService {
      */
     async connect(profile, depth = 0) {
         if (depth > MAX_JUMP_DEPTH) {
-            throw new BridgeError('JUMP_TOO_DEEP', '跳板机层级超过上限');
+            throw new errors_1.BridgeError('JUMP_TOO_DEEP', '跳板机层级超过上限');
         }
         this.assertSupported(profile);
         const creds = await this.credentials.resolve(profile);
         if (!creds.keys.length && !creds.password && !creds.useAgent) {
             const detail = creds.warnings.length ? creds.warnings.join('；') : '该配置没有可用的认证方式';
-            throw new BridgeError('NO_CREDENTIALS', `无法获取 SSH 凭据：${detail}`);
+            throw new errors_1.BridgeError('NO_CREDENTIALS', `无法获取 SSH 凭据：${detail}`);
         }
         let jump = null;
         let sock = undefined;
@@ -26060,13 +26776,13 @@ let SshService = class SshService {
             if (profile.options?.jumpHost) {
                 const jumpProfile = this.store.effectiveProfile(profile.options.jumpHost);
                 if (!jumpProfile) {
-                    throw new BridgeError('JUMP_HOST_NOT_FOUND', '配置的跳板机不存在');
+                    throw new errors_1.BridgeError('JUMP_HOST_NOT_FOUND', '配置的跳板机不存在');
                 }
                 jump = await this.connect(jumpProfile, depth + 1);
                 sock = await new Promise((resolve, reject) => {
                     jump.client.forwardOut('127.0.0.1', 0, profile.options.host, profile.options.port ?? 22, (err, stream) => {
                         if (err) {
-                            reject(new BridgeError('JUMP_FORWARD_FAILED', `通过跳板机建立通道失败: ${err.message}`));
+                            reject(new errors_1.BridgeError('JUMP_FORWARD_FAILED', `通过跳板机建立通道失败: ${err.message}`));
                         }
                         else {
                             resolve(stream);
@@ -26114,7 +26830,7 @@ let SshService = class SshService {
                     continue;
                 }
             }
-            throw lastError ?? new BridgeError('AUTH_FAILED', 'SSH 认证失败');
+            throw lastError ?? new errors_1.BridgeError('AUTH_FAILED', 'SSH 认证失败');
         }
         catch (e) {
             try {
@@ -26131,7 +26847,7 @@ let SshService = class SshService {
     async withConnection(serverId, fn) {
         const profile = this.profileOrFail(serverId);
         if (this.activeConnections >= Math.max(1, this.store.store.settings.maxConcurrentOps)) {
-            throw new BridgeError('SERVER_BUSY', '并发操作数已达上限，请稍后重试');
+            throw new errors_1.BridgeError('SERVER_BUSY', '并发操作数已达上限，请稍后重试');
         }
         const conn = await this.connect(profile);
         try {
@@ -26159,13 +26875,13 @@ let SshService = class SshService {
     }
     async exec(serverId, command, opts) {
         if (typeof command !== 'string' || !command.trim()) {
-            throw new BridgeError('INVALID_COMMAND', '命令不能为空');
+            throw new errors_1.BridgeError('INVALID_COMMAND', '命令不能为空');
         }
         if (command.length > 32 * 1024) {
-            throw new BridgeError('COMMAND_TOO_LONG', '命令长度超过 32KB');
+            throw new errors_1.BridgeError('COMMAND_TOO_LONG', '命令长度超过 32KB');
         }
         if (command.includes('\0')) {
-            throw new BridgeError('INVALID_COMMAND', '命令包含非法字符');
+            throw new errors_1.BridgeError('INVALID_COMMAND', '命令包含非法字符');
         }
         const start = Date.now();
         return this.withConnection(serverId, client => new Promise((resolve, reject) => {
@@ -26206,7 +26922,7 @@ let SshService = class SshService {
             }, Math.max(1, Math.min(600, opts.timeoutSec)) * 1000);
             client.exec(command, { pty: false }, (err, channel) => {
                 if (err) {
-                    finish(new BridgeError('EXEC_FAILED', err.message));
+                    finish(new errors_1.BridgeError('EXEC_FAILED', err.message));
                     return;
                 }
                 channelRef = channel;
@@ -26235,7 +26951,7 @@ let SshService = class SshService {
                     exitCode = code;
                 });
                 channel.on('close', () => finish());
-                channel.on('error', (e) => finish(new BridgeError('EXEC_FAILED', e.message)));
+                channel.on('error', (e) => finish(new errors_1.BridgeError('EXEC_FAILED', e.message)));
             });
         }));
     }
@@ -26243,7 +26959,7 @@ let SshService = class SshService {
         return new Promise((resolve, reject) => {
             client.sftp((err, sftp) => {
                 if (err) {
-                    reject(new BridgeError('SFTP_UNAVAILABLE', `无法打开 SFTP 会话: ${err.message}`));
+                    reject(new errors_1.BridgeError('SFTP_UNAVAILABLE', `无法打开 SFTP 会话: ${err.message}`));
                     return;
                 }
                 fn(sftp);
@@ -26254,7 +26970,7 @@ let SshService = class SshService {
         return new Promise((resolve, reject) => {
             sftp.realpath(remotePath, (err, resolved) => {
                 if (err) {
-                    reject(new BridgeError('REMOTE_PATH_NOT_FOUND', err.message));
+                    reject(new errors_1.BridgeError('REMOTE_PATH_NOT_FOUND', err.message));
                 }
                 else {
                     resolve(resolved ?? remotePath);
@@ -26277,13 +26993,13 @@ let SshService = class SshService {
     async prepareUploadTarget(sftp, remotePathInput, allowedRoots, overwrite) {
         const remotePath = (0, utils_1.normalizeRemotePath)(remotePathInput);
         if (!(0, utils_1.isRemotePathAllowed)(remotePath, allowedRoots)) {
-            throw new BridgeError('PATH_NOT_ALLOWED', `目标路径不在授权范围内: ${remotePath}`);
+            throw new errors_1.BridgeError('PATH_NOT_ALLOWED', `目标路径不在授权范围内: ${remotePath}`);
         }
         const parent = path.posix.dirname(remotePath);
         const realParent = await this.realpath(sftp, parent);
         const finalPath = path.posix.join(realParent, path.posix.basename(remotePath));
         if (!(0, utils_1.isRemotePathAllowed)(finalPath, allowedRoots)) {
-            throw new BridgeError('PATH_NOT_ALLOWED', '目标路径经符号链接解析后超出授权范围');
+            throw new errors_1.BridgeError('PATH_NOT_ALLOWED', '目标路径经符号链接解析后超出授权范围');
         }
         let exists = false;
         try {
@@ -26294,7 +27010,7 @@ let SshService = class SshService {
             exists = false;
         }
         if (exists && !overwrite) {
-            throw new BridgeError('FILE_EXISTS', '目标文件已存在且未启用覆盖');
+            throw new errors_1.BridgeError('FILE_EXISTS', '目标文件已存在且未启用覆盖');
         }
         return {
             finalPath,
@@ -26303,12 +27019,12 @@ let SshService = class SshService {
     }
     async upload(serverId, remotePathInput, data, opts) {
         if (!data?.length) {
-            throw new BridgeError('EMPTY_CONTENT', '上传内容为空');
+            throw new errors_1.BridgeError('EMPTY_CONTENT', '上传内容为空');
         }
         return this.withConnection(serverId, client => new Promise((resolve, reject) => {
             client.sftp(async (err, sftp) => {
                 if (err || !sftp) {
-                    reject(new BridgeError('SFTP_UNAVAILABLE', `无法打开 SFTP 会话: ${err?.message}`));
+                    reject(new errors_1.BridgeError('SFTP_UNAVAILABLE', `无法打开 SFTP 会话: ${err?.message}`));
                     return;
                 }
                 let tmpPath = null;
@@ -26331,7 +27047,7 @@ let SshService = class SshService {
                         }
                         catch { }
                     }
-                    reject(e instanceof BridgeError ? e : new BridgeError('UPLOAD_FAILED', e?.message ?? String(e)));
+                    reject(e instanceof errors_1.BridgeError ? e : new errors_1.BridgeError('UPLOAD_FAILED', e?.message ?? String(e)));
                 }
             });
         }));
@@ -26343,15 +27059,15 @@ let SshService = class SshService {
     async uploadFile(serverId, remotePathInput, localPath, opts) {
         const stat = fs.statSync(localPath);
         if (!stat.isFile()) {
-            throw new BridgeError('NOT_A_FILE', '本地源路径不是文件');
+            throw new errors_1.BridgeError('NOT_A_FILE', '本地源路径不是文件');
         }
         if (opts.maxBytes > 0 && stat.size > opts.maxBytes) {
-            throw new BridgeError('FILE_TOO_LARGE', `文件大小 ${stat.size} 超过上限 ${opts.maxBytes}`);
+            throw new errors_1.BridgeError('FILE_TOO_LARGE', `文件大小 ${stat.size} 超过上限 ${opts.maxBytes}`);
         }
         return this.withConnection(serverId, client => new Promise((resolve, reject) => {
             client.sftp(async (err, sftp) => {
                 if (err || !sftp) {
-                    reject(new BridgeError('SFTP_UNAVAILABLE', `无法打开 SFTP 会话: ${err?.message}`));
+                    reject(new errors_1.BridgeError('SFTP_UNAVAILABLE', `无法打开 SFTP 会话: ${err?.message}`));
                     return;
                 }
                 let tmpPath = null;
@@ -26372,7 +27088,7 @@ let SshService = class SshService {
                         }
                         catch { }
                     }
-                    reject(e instanceof BridgeError ? e : new BridgeError('UPLOAD_FAILED', e?.message ?? String(e)));
+                    reject(e instanceof errors_1.BridgeError ? e : new errors_1.BridgeError('UPLOAD_FAILED', e?.message ?? String(e)));
                 }
             });
         }));
@@ -26380,36 +27096,36 @@ let SshService = class SshService {
     async download(serverId, remotePathInput, opts) {
         const remotePath = (0, utils_1.normalizeRemotePath)(remotePathInput);
         if (!(0, utils_1.isRemotePathAllowed)(remotePath, opts.allowedRoots)) {
-            throw new BridgeError('PATH_NOT_ALLOWED', `源路径不在授权范围内: ${remotePath}`);
+            throw new errors_1.BridgeError('PATH_NOT_ALLOWED', `源路径不在授权范围内: ${remotePath}`);
         }
         return this.withConnection(serverId, client => new Promise((resolve, reject) => {
             client.sftp(async (err, sftp) => {
                 if (err || !sftp) {
-                    reject(new BridgeError('SFTP_UNAVAILABLE', `无法打开 SFTP 会话: ${err?.message}`));
+                    reject(new errors_1.BridgeError('SFTP_UNAVAILABLE', `无法打开 SFTP 会话: ${err?.message}`));
                     return;
                 }
                 try {
                     const resolved = await this.realpath(sftp, remotePath);
                     if (!(0, utils_1.isRemotePathAllowed)(resolved, opts.allowedRoots)) {
-                        throw new BridgeError('PATH_NOT_ALLOWED', '源路径经符号链接解析后超出授权范围');
+                        throw new errors_1.BridgeError('PATH_NOT_ALLOWED', '源路径经符号链接解析后超出授权范围');
                     }
                     const stats = await this.stat(sftp, resolved);
                     if (stats.isDirectory()) {
-                        throw new BridgeError('IS_DIRECTORY', '目标是一个目录，请使用 sftp_list');
+                        throw new errors_1.BridgeError('IS_DIRECTORY', '目标是一个目录，请使用 sftp_list');
                     }
                     if (opts.maxBytes > 0 && stats.size > opts.maxBytes) {
-                        throw new BridgeError('FILE_TOO_LARGE', `文件大小 ${stats.size} 超过上限 ${opts.maxBytes}`);
+                        throw new errors_1.BridgeError('FILE_TOO_LARGE', `文件大小 ${stats.size} 超过上限 ${opts.maxBytes}`);
                     }
                     const data = await new Promise((res, rej) => {
                         sftp.readFile(resolved, (e, buf) => e ? rej(e) : res(buf ?? Buffer.alloc(0)));
                     });
                     if (opts.maxBytes > 0 && data.length > opts.maxBytes) {
-                        throw new BridgeError('FILE_TOO_LARGE', '读取内容超过上限');
+                        throw new errors_1.BridgeError('FILE_TOO_LARGE', '读取内容超过上限');
                     }
                     resolve({ data, remotePath: resolved, size: data.length, mode: stats.mode ?? 0o644 });
                 }
                 catch (e) {
-                    reject(e instanceof BridgeError ? e : new BridgeError('DOWNLOAD_FAILED', e?.message ?? String(e)));
+                    reject(e instanceof errors_1.BridgeError ? e : new errors_1.BridgeError('DOWNLOAD_FAILED', e?.message ?? String(e)));
                 }
             });
         }));
@@ -26418,26 +27134,26 @@ let SshService = class SshService {
     async downloadToFile(serverId, remotePathInput, localPath, opts) {
         const remotePath = (0, utils_1.normalizeRemotePath)(remotePathInput);
         if (!(0, utils_1.isRemotePathAllowed)(remotePath, opts.allowedRoots)) {
-            throw new BridgeError('PATH_NOT_ALLOWED', `源路径不在授权范围内: ${remotePath}`);
+            throw new errors_1.BridgeError('PATH_NOT_ALLOWED', `源路径不在授权范围内: ${remotePath}`);
         }
         return this.withConnection(serverId, client => new Promise((resolve, reject) => {
             client.sftp(async (err, sftp) => {
                 if (err || !sftp) {
-                    reject(new BridgeError('SFTP_UNAVAILABLE', `无法打开 SFTP 会话: ${err?.message}`));
+                    reject(new errors_1.BridgeError('SFTP_UNAVAILABLE', `无法打开 SFTP 会话: ${err?.message}`));
                     return;
                 }
                 const tmpLocal = `${localPath}.part-${crypto.randomBytes(6).toString('hex')}`;
                 try {
                     const resolved = await this.realpath(sftp, remotePath);
                     if (!(0, utils_1.isRemotePathAllowed)(resolved, opts.allowedRoots)) {
-                        throw new BridgeError('PATH_NOT_ALLOWED', '源路径经符号链接解析后超出授权范围');
+                        throw new errors_1.BridgeError('PATH_NOT_ALLOWED', '源路径经符号链接解析后超出授权范围');
                     }
                     const stats = await this.stat(sftp, resolved);
                     if (stats.isDirectory()) {
-                        throw new BridgeError('IS_DIRECTORY', '目标是一个目录，请使用 sftp_list');
+                        throw new errors_1.BridgeError('IS_DIRECTORY', '目标是一个目录，请使用 sftp_list');
                     }
                     if (opts.maxBytes > 0 && stats.size > opts.maxBytes) {
-                        throw new BridgeError('FILE_TOO_LARGE', `文件大小 ${stats.size} 超过上限 ${opts.maxBytes}`);
+                        throw new errors_1.BridgeError('FILE_TOO_LARGE', `文件大小 ${stats.size} 超过上限 ${opts.maxBytes}`);
                     }
                     await (0, promises_1.pipeline)(sftp.createReadStream(resolved), fs.createWriteStream(tmpLocal, { mode: 0o600 }));
                     try {
@@ -26461,7 +27177,7 @@ let SshService = class SshService {
                         fs.unlinkSync(tmpLocal);
                     }
                     catch { }
-                    reject(e instanceof BridgeError ? e : new BridgeError('DOWNLOAD_FAILED', e?.message ?? String(e)));
+                    reject(e instanceof errors_1.BridgeError ? e : new errors_1.BridgeError('DOWNLOAD_FAILED', e?.message ?? String(e)));
                 }
             });
         }));
@@ -26469,18 +27185,18 @@ let SshService = class SshService {
     async list(serverId, remotePathInput, opts) {
         const remotePath = (0, utils_1.normalizeRemotePath)(remotePathInput);
         if (!(0, utils_1.isRemotePathAllowed)(remotePath, opts.allowedRoots)) {
-            throw new BridgeError('PATH_NOT_ALLOWED', `目录不在授权范围内: ${remotePath}`);
+            throw new errors_1.BridgeError('PATH_NOT_ALLOWED', `目录不在授权范围内: ${remotePath}`);
         }
         return this.withConnection(serverId, client => new Promise((resolve, reject) => {
             client.sftp(async (err, sftp) => {
                 if (err || !sftp) {
-                    reject(new BridgeError('SFTP_UNAVAILABLE', `无法打开 SFTP 会话: ${err?.message}`));
+                    reject(new errors_1.BridgeError('SFTP_UNAVAILABLE', `无法打开 SFTP 会话: ${err?.message}`));
                     return;
                 }
                 try {
                     const resolved = await this.realpath(sftp, remotePath);
                     if (!(0, utils_1.isRemotePathAllowed)(resolved, opts.allowedRoots)) {
-                        throw new BridgeError('PATH_NOT_ALLOWED', '目录经符号链接解析后超出授权范围');
+                        throw new errors_1.BridgeError('PATH_NOT_ALLOWED', '目录经符号链接解析后超出授权范围');
                     }
                     const raw = await new Promise((res, rej) => {
                         sftp.readdir(resolved, (e, entries) => e ? rej(e) : res(entries ?? []));
@@ -26498,7 +27214,7 @@ let SshService = class SshService {
                     resolve({ path: resolved, entries, truncated: raw.length > limit });
                 }
                 catch (e) {
-                    reject(e instanceof BridgeError ? e : new BridgeError('LIST_FAILED', e?.message ?? String(e)));
+                    reject(e instanceof errors_1.BridgeError ? e : new errors_1.BridgeError('LIST_FAILED', e?.message ?? String(e)));
                 }
             });
         }));
